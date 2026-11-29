@@ -67,10 +67,12 @@ function toast(msg, ms = 2600) {
 function save() { store.save(); }
 
 /* ---------- мотивация ---------- */
+const SPLASH_PHOTOS = 8; // фото лежат в img/splash/1.jpg … 8.jpg
 function splash() {
   const phrase = PHRASES[Math.floor(Math.random() * PHRASES.length)];
   const el = document.createElement('div'); el.className = 'splash';
-  el.innerHTML = `<button class="splash-x" aria-label="Закрыть">${ic('x')}</button><p class="splash-txt">${esc(phrase)}</p><div class="splash-bar"><i></i></div>`;
+  const n = 1 + Math.floor(Math.random() * SPLASH_PHOTOS);
+  el.innerHTML = `<img class="splash-ph" src="img/splash/${n}.jpg" alt="" onload="this.classList.add('on')" onerror="this.remove()"><div class="splash-shade"></div><button class="splash-x" aria-label="Закрыть">${ic('x')}</button><p class="splash-txt">${esc(phrase)}</p><div class="splash-bar"><i></i></div>`;
   document.body.append(el);
   const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 350); };
   el.addEventListener('click', close);
@@ -768,6 +770,7 @@ function renderMain() {
 }
 
 app.addEventListener('click', ev => {
+  const vs = ev.target.closest('[data-vsinfo]'); if (vs) { const b = $('#vsInfo'); if (b) b.textContent = vs.dataset.vsinfo; return; }
   const mg = ev.target.closest('[data-mg]');
   if (mg) { const st = muscleStatus()[mg.dataset.mg]; const box = $('#mzInfo'); if (box) box.textContent = `${E.GROUPS[mg.dataset.mg]}: ${st.days == null ? 'ещё не тренировал' : st.days === 0 ? 'тренировал сегодня' : `последний раз ${st.days} ${plural(st.days, 'день', 'дня', 'дней')} назад`}${st.sets ? `, на этой неделе ${st.sets} ${plural(st.sets, 'подход', 'подхода', 'подходов')}` : ''}.`; return; }
   const t = ev.target.closest('button, [data-act]'); if (!t) return;
@@ -831,6 +834,7 @@ app.addEventListener('click', ev => {
     case 'injOff': U.profile.tmpInj = { ...U.profile.tmpInj, until: E.ymd(new Date(Date.now() - 864e5)) }; delete U.weeks[E.weekKey()]; ensureWeek(); save(); renderMain(); toast('Отлично! Первые две недели веса на это место будут чуть ниже'); break;
     case 'gym': openGym(); break;
     case 'pause': openPause(); break;
+    case 'idxHelp': openIdxHelp(); break;
     case 'newPost': openPost(); break;
     case 'newChal': openChal(); break;
     case 'partner': openPartner(); break;
@@ -1263,10 +1267,18 @@ function indexFor(person, id, rec) {
   if (E.isBodyweight(e) || !rec.w) return rec.r / (BW_NORM[e.g] || 20) * 100;
   return E.epley(rec.w, rec.r) / E.estimate1RM({ ...person.prof, level: 'i' }, e, 'i') * 100;
 }
+/* в индекс идут только свободные веса и упражнения с весом тела:
+   у тренажёров и блоков своя шкала в каждом зале, их сравниваем в «Кг» */
+function indexable(e) {
+  if (!e) return false;
+  if (/Smith|Leverage/.test(e.id)) return false;
+  if (['bb', 'ez', 'db', 'kb'].includes(e.eq)) return true;
+  return E.isBodyweight(e) || E.isTimed(e);
+}
 function groupScores(person) {
   const out = {};
   for (const [id, rec] of Object.entries(person.records || {})) {
-    const e = E.exById[id]; if (!e) continue; const g = e.g; const v = indexFor(person, id, rec);
+    const e = E.exById[id]; if (!indexable(e)) continue; const g = e.g; const v = indexFor(person, id, rec);
     if (!out[g] || v > out[g].v) out[g] = { v: Math.round(v), id, rec };
   }
   const have = RATE_GROUPS.filter(g => out[g]?.v > 0);
@@ -1430,7 +1442,7 @@ function renderRating(box, list) {
   if (mode === 'idx') {
     const rows = list.map(f => ({ f, s: groupScores(f)[grp] })).filter(x => x.s?.v > 0).sort((a, b) => b.s.v - a.s.v);
     body = `<div class="gchips">${[['all', 'Всё тело'], ...RATE_GROUPS.map(g => [g, E.GROUP_SHORT[g]])].map(([g, t]) => `<button data-rg="${g}" class="${grp === g ? 'on' : ''}">${t}</button>`).join('')}</div>
-      <p class="hint">Индекс 100 — норма для человека твоего веса, пола и возраста со средним опытом. 120 — ты на 20% сильнее нормы. Честно для всех.</p>
+      <p class="hint">100 — норма для твоего веса, пола и возраста. 120 — ты на 20% сильнее нормы. <button class="link" data-act="idxHelp">Как это считается?</button></p>
       ${rows.length ? rows.map((x, i) => rateRow(i, x.f, `${x.s.v}`, grp === 'all' ? `среднее по ${x.s.n} ${plural(x.s.n, 'группе', 'группам', 'группам')} мышц из 8` : `${esc(E.exById[x.s.id]?.name || '')}: ${x.s.rec.w ? E.fmtW(x.s.rec.w) + ' кг × ' : ''}${x.s.rec.r}`)).join('') : (grp === 'all' ? '<p class="muted">Чтобы попасть в общий рейтинг, нужны результаты хотя бы в трёх группах мышц.</p>' : '<p class="muted">Пока нет результатов в этой группе.</p>')}`;
   } else if (mode === 'kg') {
     const cnt = {}; for (const f of list) for (const [id, r] of Object.entries(f.records || {})) if (r.w > 0) cnt[id] = (cnt[id] || 0) + 1;
@@ -1491,9 +1503,9 @@ function timeAgo(t) {
 
 /* чат */
 function subChat(box) {
-  stopSubs(); cleanChat();
+  stopSubs(); cleanChat(); scrollTo(0, 0);
   box.innerHTML = `<div class="chat" id="chat"></div><form class="chat-in" id="chatForm"><input name="m" maxlength="500" placeholder="Сообщение" autocomplete="off"><button class="btn primary sm" aria-label="Отправить">${ic('send')}</button></form>`;
-  unsub = store.remote.sub('chat', 100, items => { ui.chat = items; U.chatRead = items[0]?.at || U.chatRead; ui.unread = 0; drawChat(); }, () => { box.innerHTML = '<p class="err">Чат не загрузился. Проверь интернет. Если сайт только что обновили — проверь, что правила Firebase тоже обновлены.</p>'; });
+  unsub = store.remote.sub('chat', 100, items => { ui.chat = items; U.chatRead = items[0]?.at || U.chatRead; ui.unread = 0; $('[data-csub=chat] .dotn')?.remove(); $('.tabbar [data-tab=friends]')?.classList.remove('has-dot'); drawChat(); }, () => { box.innerHTML = '<p class="err">Чат не загрузился. Проверь интернет. Если сайт только что обновили — проверь, что правила Firebase тоже обновлены.</p>'; });
 }
 function drawChat() {
   const c = $('#chat'); if (!c) return; const people = Object.fromEntries((ui.friends || []).map(f => [f.slug, f]));
@@ -1501,9 +1513,16 @@ function drawChat() {
   c.innerHTML = items.length ? items.map((m, i) => { const mine = m.by === store.me; const first = i === 0 || items[i - 1].by !== m.by;
     return `<div class="msg ${mine ? 'mine' : ''} ${first ? 'grp' : ''}">${!mine && first ? avaHtml(people[m.by] || { name: m.name }, 'sm') : '<span class="ava-sp"></span>'}<div class="bub">${!mine && first ? `<b>${esc(m.name)}</b>` : ''}${esc(m.text)}<small>${new Date(m.at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}</small></div></div>`; }).join('')
     : '<p class="muted">Напиши первое сообщение компании 👋</p>';
-  c.scrollTop = c.scrollHeight; window.scrollTo(0, document.body.scrollHeight);
+  fitChat(); c.scrollTop = c.scrollHeight;
   if (!ui.friends) store.friends().then(l => { ui.friends = l; drawChat(); }).catch(() => {});
 }
+/* окно чата занимает место между вкладками и полем ввода и прокручивается само по себе */
+function fitChat() {
+  const c = $('#chat'); if (!c) return;
+  const top = c.getBoundingClientRect().top; const tab = $('.tabbar')?.offsetHeight || 66; const inp = $('#chatForm')?.offsetHeight || 60;
+  c.style.height = Math.max(200, innerHeight - top - tab - inp - 8) + 'px';
+}
+addEventListener('resize', () => fitChat());
 /* фоновая подписка на чат — для значка непрочитанных */
 let chatWatch = null;
 function watchChat() {
@@ -1648,7 +1667,8 @@ const THEMES = { lime: ['#cdf140', '#141a00', 'Салатовый'], orange: ['#
 function applyTheme() {
   const t = THEMES[U?.theme] || THEMES.lime; const r = document.documentElement.style;
   r.setProperty('--lime', t[0]); r.setProperty('--ink', t[1]);
-  const [R, G, B] = t[0].match(/\w\w/g).map(h => parseInt(h, 16)); r.setProperty('--lime-dim', `rgba(${R},${G},${B},.14)`);
+  const [R, G, B] = t[0].match(/\w\w/g).map(h => parseInt(h, 16)); const dim = `rgba(${R},${G},${B},.14)`; r.setProperty('--lime-dim', dim);
+  try { localStorage.setItem('dozhim.theme', JSON.stringify([t[0], t[1], dim])); } catch {}
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#000000');
 }
 function themeRow() { return `<div class="themes">${Object.entries(THEMES).map(([k, t]) => `<button data-theme="${k}" class="${(U.theme || 'lime') === k ? 'on' : ''}" style="--c:${t[0]}" aria-label="${t[2]}"></button>`).join('')}</div>`; }
@@ -1961,9 +1981,12 @@ function compareHtml(f) {
   const common = Object.keys(me.records || {}).filter(id => f.records?.[id]).slice(0, 12);
   const sc = r => r.w > 0 ? E.epley(r.w, r.r) : r.r;
   return `<section class="panel"><h2 class="h2">Ты и ${esc(f.name)}</h2>
+    <p class="hint">Числа — индекс силы: 100 — норма для своего веса, пола и возраста. Нажми на мышцу — покажу, откуда число. <button class="link" data-act="idxHelp">Подробнее</button></p>
     <div class="vs-legend"><span><i class="me"></i>Ты</span><span><i class="th"></i>${esc(f.name)}</span></div>
     <div class="vs">${RATE_GROUPS.map(g => { const x = a[g]?.v || 0, y = b[g]?.v || 0; const m = Math.max(x, y, 1);
-      return `<div><span>${E.GROUP_SHORT[g]}</span><i class="me" style="width:${x / m * 100}%"></i><i class="th" style="width:${y / m * 100}%"></i><b>${x || '—'} : ${y || '—'}</b></div>`; }).join('')}</div>
+      const src = (sc, who) => sc ? `${who}: ${E.exById[sc.id]?.name} ${sc.rec.w ? E.fmtW(sc.rec.w) + ' кг × ' : ''}${sc.rec.r}` : `${who}: нет результатов`;
+      return `<div data-vsinfo="${esc(E.GROUPS[g] + '. ' + src(a[g], 'Ты') + '. ' + src(b[g], f.name) + '.')}"><span>${E.GROUP_SHORT[g]}</span><i class="me" style="width:${x / m * 100}%"></i><i class="th" style="width:${y / m * 100}%"></i><b>${x || '—'} : ${y || '—'}</b></div>`; }).join('')}</div>
+    <p class="hint" id="vsInfo"></p>
     ${common.length ? `<p class="sub">Общие упражнения</p>${common.map(id => { const x = me.records[id], y = f.records[id]; const w = sc(x) >= sc(y);
       return `<div class="cmp"><span>${esc(E.exById[id]?.name || id)}</span><b class="${w ? 'up' : ''}">${x.w ? E.fmtW(x.w) + '×' + x.r : x.r}</b><b class="${!w ? 'up' : ''}">${y.w ? E.fmtW(y.w) + '×' + y.r : y.r}</b></div>`; }).join('')}` : '<p class="muted small">Пока нет общих упражнений.</p>'}
   </section>`;
@@ -1979,6 +2002,18 @@ function openStatus() {
   el.addEventListener('click', ev => { const b = ev.target.closest('[data-s]'); if (b) $('#stTxt', el).value = b.dataset.s; });
   $('#stFav', el).addEventListener('click', () => { const keep = $('#stTxt', el).value; openPicker({ mode: 'select', title: 'Любимое упражнение', cb: id => { p.favEx = id; p.status = keep; save(); openStatus(); } }); });
   $('#stSave', el).addEventListener('click', () => { p.status = $('#stTxt', el).value.trim(); save(); closeSheet(); renderMain(); toast('Профиль обновлён'); });
+}
+function openIdxHelp() {
+  openSheet(`<h2 class="sheet-title">Индекс силы — простыми словами</h2>
+    <div class="explain">
+      <p><b>Что это.</b> Насколько ты сильнее или слабее среднего человека <i>твоего</i> веса, пола и возраста, который ходит в зал от полугода до двух лет.</p>
+      <div class="scale"><span><b>80</b>слабее нормы на 20%</span><span class="mid"><b>100</b>норма</span><span><b>120</b>сильнее на 20%</span></div>
+      <p><b>Как считается, на примере.</b> Дима весит 80 кг. Для него норма в жиме лёжа — около 81 кг на один раз. Дима жмёт 70 кг на 8 раз — это примерно как 89 кг на один раз. 89 ÷ 81 = 1,10, значит индекс <b>110</b>.</p>
+      <p><b>Почему честно.</b> Норма своя у каждого: у лёгкой девушки она меньше, у тяжёлого парня больше. Поэтому сравниваются не килограммы, а то, насколько каждый превзошёл свою норму.</p>
+      <p><b>Что считается.</b> Только штанга, гантели, гири, EZ-гриф и упражнения с весом тела (подтягивания, брусья, отжимания, пресс). У тренажёров и блоков в каждом зале своя шкала, поэтому их сравнивай во вкладке «Кг».</p>
+      <p><b>Группа мышц</b> — лучший индекс в любом упражнении на эту мышцу. <b>«Всё тело»</b> — среднее по группам, где есть результаты (нужно минимум 3).</p>
+      <p><b>«—»</b> значит, что в этой группе ещё нет подходящих записей.</p>
+    </div>`);
 }
 /* вклад в вызовы пересчитываем после каждой тренировки, список вызовов — при входе */
 function updChalVals() { if (!U.chalDefs?.length) return; const v = {}; for (const c of U.chalDefs) v[c.id] = chalValue(c); U.chalVals = v; }

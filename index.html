@@ -16,6 +16,10 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/app.css">
+<script>
+  // цвет оформления ставим сразу, до загрузки приложения — чтобы не мигал стандартный
+  try { var t = JSON.parse(localStorage.getItem('dozhim.theme')); if (t) { var r = document.documentElement.style; r.setProperty('--lime', t[0]); r.setProperty('--ink', t[1]); r.setProperty('--lime-dim', t[2]); } } catch (e) {}
+</script>
 </head>
 <body>
 <div id="app"></div>

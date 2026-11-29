@@ -588,3 +588,28 @@ label.btn { cursor: pointer; }
 .panel .cmp:has(b + b) { grid-template-columns: 1fr auto auto; }
 .pstatus { margin: 0; font-size: 16px; font-style: italic; }
 .partner .h2 { margin: 0; }
+/* чат: свой скролл */
+.csub-chat .chat { overflow-y: auto; padding-bottom: 8px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.tab-friends:has(.csub-chat) { padding-bottom: 0; }
+.vs div[data-vsinfo] { cursor: pointer; }
+.explain { display: flex; flex-direction: column; gap: 12px; font-size: 15px; line-height: 1.45; }
+.explain p { margin: 0; }
+.explain b { color: var(--lime); font-weight: 600; }
+.scale { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; }
+.scale span { background: var(--s2); border-radius: 14px; padding: 10px 6px; font-size: 12px; color: var(--mute); display: flex; flex-direction: column; gap: 2px; }
+.scale span b { font: 800 22px var(--display); color: var(--text); }
+.scale .mid { box-shadow: inset 0 0 0 1.5px var(--lime); }
+.scale .mid b { color: var(--lime); }
+
+.seg.five button { position: relative; }
+.seg.five .dotn { top: 2px; right: 2px; }
+
+/* заставка с фото */
+.splash { justify-content: flex-end; padding-bottom: calc(96px + var(--safe-b)); }
+.splash-ph { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 30%; opacity: 0; transition: opacity .35s; }
+.splash-ph.on { opacity: 1; }
+.splash-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.35) 0%, rgba(0,0,0,.5) 45%, rgba(0,0,0,.9) 100%); }
+.splash-txt, .splash-x, .splash-bar { position: relative; z-index: 1; }
+.splash-x { position: absolute; z-index: 2; background: rgba(0,0,0,.5); backdrop-filter: blur(8px); }
+.splash-txt { text-shadow: 0 2px 18px rgba(0,0,0,.6); }
+.splash-bar { position: absolute; z-index: 1; background: rgba(255,255,255,.18); }

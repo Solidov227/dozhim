@@ -347,11 +347,11 @@ export function prescription(profile, e, st, ctx = {}) {
   return { sets, lo, hi, target, rest: G.rest, dp: lo !== hi };
 }
 const RATIO = {
-  bb: { c: { quads: 1.0, hams: 0.9, lowerback: 1.2, chest: 0.75, back: 0.65, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.0, biceps: 0.35, abs: 0.3, forearms: 0.3 }, i: { biceps: 0.33, triceps: 0.3, shoulders: 0.22, chest: 0.3, forearms: 0.3, calves: 1.0, traps: 1.0, abs: 0.3, back: 0.4, hams: 0.6, quads: 0.6, lowerback: 0.6 } },
-  db: { c: { chest: 0.3, shoulders: 0.2, back: 0.3, quads: 0.25, hams: 0.3, triceps: 0.25, traps: 0.4, biceps: 0.15, calves: 0.3, abs: 0.15, lowerback: 0.3, forearms: 0.12 }, i: { biceps: 0.14, triceps: 0.12, shoulders: 0.08, chest: 0.13, traps: 0.4, calves: 0.3, forearms: 0.12, abs: 0.15, back: 0.2, hams: 0.2, quads: 0.2 } },
+  bb: { c: { quads: 1.0, hams: 0.9, lowerback: 1.2, chest: 0.75, back: 0.65, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.0, biceps: 0.35, abs: 0.3, forearms: 0.3 }, i: { biceps: 0.40, triceps: 0.3, shoulders: 0.22, chest: 0.3, forearms: 0.3, calves: 1.0, traps: 1.0, abs: 0.3, back: 0.4, hams: 0.6, quads: 0.6, lowerback: 0.6 } },
+  db: { c: { chest: 0.3, shoulders: 0.2, back: 0.3, quads: 0.25, hams: 0.3, triceps: 0.25, traps: 0.4, biceps: 0.15, calves: 0.3, abs: 0.15, lowerback: 0.3, forearms: 0.12 }, i: { biceps: 0.18, triceps: 0.12, shoulders: 0.08, chest: 0.13, traps: 0.4, calves: 0.3, forearms: 0.12, abs: 0.15, back: 0.2, hams: 0.2, quads: 0.2 } },
   mc: { c: { quads: 1.5, hams: 0.8, chest: 0.7, back: 0.7, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.6, biceps: 0.35, abs: 0.4, lowerback: 0.8 }, i: { quads: 0.5, hams: 0.4, chest: 0.45, shoulders: 0.3, biceps: 0.3, triceps: 0.35, calves: 1.2, abs: 0.4, traps: 1.0, back: 0.5 } },
   cb: { c: { back: 0.6, chest: 0.4, shoulders: 0.3, triceps: 0.35, biceps: 0.3, quads: 0.6, hams: 0.4, abs: 0.4, traps: 0.6 }, i: { triceps: 0.3, biceps: 0.25, shoulders: 0.08, chest: 0.15, back: 0.4, abs: 0.4, forearms: 0.2, traps: 0.5, hams: 0.15, quads: 0.15 } },
-  ez: { c: { triceps: 0.5, biceps: 0.33 }, i: { biceps: 0.3, triceps: 0.27 } },
+  ez: { c: { triceps: 0.5, biceps: 0.37 }, i: { biceps: 0.37, triceps: 0.27 } },
   kb: { c: {}, i: {} },
   ot: { c: {}, i: {} },
 };
@@ -373,6 +373,7 @@ export function estimate1RM(p, e, level) {
   const t = RATIO[eq] || RATIO.ot; let r = (t[mech] || t.c)[e.g];
   if (/Smith/.test(e.id) && r) r *= 0.9;
   if (/Stiff|Romanian/.test(e.id) && r) r *= 0.85;
+  if (e.g === 'biceps' && r) { if (/Hammer/.test(e.id)) r *= 1.1; else if (/Concentration|Preacher|Spider|Incline/.test(e.id)) r *= 0.85; }
   const dflt = { kb: mech === 'c' ? 0.25 : 0.15, ot: 0.3 }[e.eq] ?? (mech === 'c' ? 0.35 : 0.2);
   return base * (r ?? dflt);
 }
