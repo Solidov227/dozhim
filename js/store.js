@@ -1,0 +1,141 @@
+/* Хранилище: локально (localStorage) + общая база друзей (Firebase Firestore), если она настроена.
+   Без настроенной базы всё работает на одном телефоне, вкладка «Друзья» просит подключить базу. */
+const LS_KEY = 'dozhim.v1';
+const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
+
+export function slugify(name) {
+  return name.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, '-').replace(/[^a-zа-я0-9\-_]/g, '').slice(0, 40);
+}
+export async function pinHash(slug, pin) {
+  const txt = `dozhim|${slug}|${pin}`;
+  try {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  } catch { let h = 0; for (const c of txt) h = (h * 31 + c.charCodeAt(0)) | 0; return 'x' + (h >>> 0).toString(16); }
+}
+
+function readLS() { try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch { return {}; } }
+function writeLS(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch (e) { console.warn('localStorage', e); } }
+
+/* ---------- удалённые адаптеры ---------- */
+async function firebaseRemote(cfg, getTeam) {
+  const [{ initializeApp }, fs] = await Promise.all([import(SDK + 'firebase-app.js'), import(SDK + 'firebase-firestore.js')]);
+  const app = initializeApp(cfg); const db = fs.getFirestore(app);
+  // Firestore не умеет массивы внутри массивов, поэтому данные храним одной JSON-строкой
+  const pack = (o, extra) => ({ ...extra, json: JSON.stringify(o) });
+  const unpack = d => { try { return JSON.parse(d.json); } catch { return null; } };
+  return {
+    kind: 'firebase',
+    // все данные лежат внутри teams/<код компании>/… — без верного кода правила Firebase ничего не отдают
+    needsTeam: true,
+    async get(slug) { const s = await fs.getDoc(fs.doc(db, 'teams', getTeam(), 'users', slug)); return s.exists() ? unpack(s.data()) : null; },
+    async put(slug, full, pub) {
+      await fs.setDoc(fs.doc(db, 'teams', getTeam(), 'users', slug), pack(full, { pin: full.pin, name: full.name, updatedAt: full.updatedAt }));
+      await fs.setDoc(fs.doc(db, 'teams', getTeam(), 'pub', slug), pack(pub, { pin: full.pin, name: pub.name, updatedAt: pub.updatedAt }));
+    },
+    async list() { const q = await fs.getDocs(fs.collection(db, 'teams', getTeam(), 'pub')); return q.docs.map(d => ({ slug: d.id, ...unpack(d.data()) })); },
+  };
+}
+// Демо-режим (?demo): общая «база» внутри этого браузера — чтобы посмотреть вкладку друзей без Firebase.
+function demoRemote() {
+  const K = 'dozhim.demo';
+  const db = () => { try { return JSON.parse(localStorage.getItem(K)) || { users: {}, pub: {} }; } catch { return { users: {}, pub: {} }; } };
+  const save = v => localStorage.setItem(K, JSON.stringify(v));
+  return {
+    kind: 'demo',
+    async get(slug) { return db().users[slug] || null; },
+    async put(slug, full, pub) { const d = db(); d.users[slug] = full; d.pub[slug] = pub; save(d); },
+    async list() { const d = db(); return Object.entries(d.pub).map(([slug, v]) => ({ slug, ...v })); },
+  };
+}
+
+export const store = {
+  remote: null, remoteError: null, me: null, user: null, team: '', _t: null, onSync: null,
+
+  async init() {
+    const cfg = window.FIREBASE_CONFIG;
+    const demo = new URLSearchParams(location.search).has('demo');
+    if (demo) this.remote = demoRemote();
+    else if (cfg && cfg.apiKey && cfg.projectId) {
+      try { this.remote = await firebaseRemote(cfg, () => this.team); } catch (e) { this.remoteError = e; console.warn('Firebase недоступен', e); }
+    }
+    const ls = readLS();
+    this.team = ls.team || '';
+    const teamOk = !this.remote?.needsTeam || this.team;
+    if (teamOk && ls.me && ls.users?.[ls.me]) { this.me = ls.me; this.user = ls.users[ls.me]; }
+    if (this.me && this.remote) {
+      try {
+        const r = await this.remote.get(this.me);
+        if (r && (r.updatedAt || 0) > (this.user.updatedAt || 0)) { this.user = r; this._saveLocal(); }
+      } catch (e) { console.warn('sync', e); }
+    }
+    return this;
+  },
+
+  /* вход: если имя занято — проверяем PIN, иначе создаём профиль */
+  async login(name, pin, team) {
+    const slug = slugify(name);
+    if (this.remote?.needsTeam) {
+      team = (team || '').trim().replace(/\//g, '');
+      if (!team) throw new Error('Введи код компании');
+      this.team = team;
+    }
+    if (!slug) throw new Error('Введи имя');
+    if (!/^\d{4}$/.test(pin)) throw new Error('PIN — это 4 цифры');
+    const h = await pinHash(slug, pin);
+    let u = null;
+    if (this.remote) {
+      try { u = await this.remote.get(slug); }
+      catch (e) {
+        if (e && e.code === 'permission-denied') throw new Error('Неверный код компании');
+        throw new Error('Нет связи с базой. Проверь интернет и попробуй ещё раз.');
+      }
+    }
+    if (!u && !this.remote) u = readLS().users?.[slug] || null;
+    if (u) {
+      if (u.pin !== h) throw new Error('Неверный PIN для этого имени');
+    } else {
+      u = { name: name.trim(), pin: h, createdAt: Date.now(), updatedAt: Date.now(), profile: null, weeks: {}, logs: [], exs: {}, body: [], home: {}, settings: {} };
+    }
+    this.me = slug; this.user = u; this.save(true);
+    return { created: !u.profile, user: u };
+  },
+
+  logout() { const ls = readLS(); delete ls.me; writeLS(ls); this.me = null; this.user = null; },
+
+  _saveLocal() { const ls = readLS(); ls.users = ls.users || {}; ls.users[this.me] = this.user; ls.me = this.me; if (this.team) ls.team = this.team; writeLS(ls); },
+
+  save(now = false) {
+    if (!this.user) return;
+    this.user.updatedAt = Date.now();
+    this._saveLocal();
+    if (!this.remote) return;
+    clearTimeout(this._t);
+    const push = async () => {
+      try { await this.remote.put(this.me, this.user, this.publicView()); this.onSync && this.onSync(true); }
+      catch (e) { console.warn('push', e); this.onSync && this.onSync(false); }
+    };
+    if (now) push(); else this._t = setTimeout(push, 1200);
+  },
+
+  /* то, что видят друзья */
+  publicView() {
+    const u = this.user; const recs = {};
+    for (const l of u.logs || []) {
+      if (l.st === 'skip') continue;
+      for (const [w, r] of l.s || []) {
+        const cur = recs[l.ex];
+        if (!cur || w > cur.w || (w === cur.w && r > cur.r)) recs[l.ex] = { w, r, d: l.d };
+      }
+    }
+    const recent = (u.logs || []).filter(l => l.st !== 'skip').slice(-60);
+    const dates = [...new Set((u.logs || []).filter(l => l.st !== 'skip').map(l => l.d))];
+    return { name: u.name, updatedAt: u.updatedAt, records: recs, recent, workouts: dates.length, lastAt: dates[dates.length - 1] || null, goal: u.profile?.goal || null };
+  },
+
+  async friends() {
+    if (!this.remote) return null;
+    const list = await this.remote.list();
+    return list.sort((a, b) => (b.lastAt || '').localeCompare(a.lastAt || ''));
+  },
+};
