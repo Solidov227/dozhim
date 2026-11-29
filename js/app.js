@@ -2,6 +2,7 @@ import { store } from './store.js';
 import { PHRASES } from './phrases.js';
 import { HOME } from './home.js';
 import * as E from './engine.js';
+import { TIPS, GROUP_TIPS } from './tips.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
@@ -37,6 +38,12 @@ const I = {
   minus: '<path d="M6 12h12"/>', plus: '<path d="M12 6v12M6 12h12"/>',
   back: '<path d="M14.5 6l-6 6 6 6"/>', chev: '<path d="M9.5 6l6 6-6 6"/>',
   undo: '<path d="M9 7L5 11l4 4"/><path d="M5 11h9a5 5 0 0 1 0 10h-2"/>',
+  heart: '<path d="M12 19s-7-4.4-7-9.6A4 4 0 0 1 12 7a4 4 0 0 1 7 2.4C19 14.6 12 19 12 19z"/>',
+  leaf: '<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14zM5 19l7-7"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.6 0l3-3a4 4 0 0 0-5.6-5.6l-1 1M14 10a4 4 0 0 0-5.6 0l-3 3a4 4 0 0 0 5.6 5.6l1-1"/>',
+  note: '<path d="M6 4h9l3 3v13H6zM9 10h6M9 14h6"/>',
+  busy: '<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>',
+  palette: '<path d="M12 4a8 8 0 1 0 0 16c1.2 0 1.6-1 1-2-.7-1.2.1-2.5 1.5-2.5H17a3 3 0 0 0 3-3C20 7.5 16.4 4 12 4z"/><circle cx="8" cy="11" r="1" fill="currentColor"/><circle cx="11" cy="8" r="1" fill="currentColor"/><circle cx="15" cy="8.5" r="1" fill="currentColor"/>',
   chat: '<path d="M5 6.5h14v9H10l-4 3v-3H5z"/>',
   send: '<path d="M4.5 12l15-7-5 15-2.5-6z"/>',
   pin: '<path d="M9 4h6l-1 5 3 3H7l3-3zM12 15v5"/>',
@@ -87,7 +94,7 @@ function renderLogin(err = '') {
   $('#loginForm').addEventListener('submit', async ev => {
     ev.preventDefault(); const f = new FormData(ev.target);
     const b = ev.target.querySelector('button'); b.disabled = true; b.textContent = 'Входим…';
-    try { const r = await store.login(f.get('name'), f.get('pin'), f.get('team')); U = store.user; normalizeUser(); firstAch(); watchChat(); r.created || !U.profile ? startOnboarding() : renderMain(); }
+    try { const r = await store.login(f.get('name'), f.get('pin'), f.get('team')); U = store.user; ui.tab = 'week'; ui.sub = null; ui.day = E.dayIdx(); normalizeUser(); firstAch(); watchChat(); refreshChal(); r.created || !U.profile ? startOnboarding() : renderMain(); }
     catch (e) { renderLogin(e.message); }
   });
 }
@@ -112,7 +119,10 @@ const STEPS = [
     <div class="days-pick">${E.DAYS.map((d, i) => `<button type="button" data-day="${i}" class="${(p.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div>
     <p class="hint">Выбери от 1 до 7 дней. План раскидает нагрузку так, чтобы мышцы успевали отдыхать.</p>`,
     ok: p => (p.days || []).length >= 1 },
-  { key: 'duration', title: 'Сколько длится тренировка', render: p => choice('duration', [[45, '45 минут'], [60, '1 час'], [75, '1 час 15 минут'], [90, '1,5 часа']], p.duration), ok: p => !!p.duration },
+  { key: 'duration', title: 'Сколько ты в зале', render: p => `${choice('duration', [[30, '30 минут'], [45, '45 минут'], [60, '1 час'], [75, '1 час 15 минут'], [90, '1,5 часа'], [120, '2 часа']], p.duration)}
+    <p class="sub">Или своё время</p>
+    <div class="dur"><label class="field"><span>Часы</span><input name="durH" type="number" inputmode="numeric" min="0" max="4" value="${p.duration ? Math.floor(p.duration / 60) : ''}"></label><label class="field"><span>Минуты</span><input name="durM" type="number" inputmode="numeric" min="0" max="59" step="5" value="${p.duration ? p.duration % 60 : ''}"></label></div>
+    <p class="hint" id="durHint">${p.duration && p.goal ? `Влезет примерно ${E.planFit(p).n} упражнений с разминкой.` : 'План подстроится под это время: число упражнений и подходов.'}</p>`, ok: p => p.duration >= 20 },
   { key: 'split', title: 'Как делить нагрузку', render: p => choice('split', [['groups', 'По группам мышц: каждый день своё, за неделю — всё тело'], ['full', 'Всё тело на каждой тренировке']], p.split), ok: p => !!p.split },
   { key: 'injuries', title: 'Есть ограничения?', render: p => `
     <div class="chips" data-multi="injuries">${[['knees', 'Колени'], ['back', 'Спина'], ['shoulders', 'Плечи'], ['elbows', 'Локти и запястья']].map(([v, t]) => `<button type="button" data-v="${v}" class="${(p.injuries || []).includes(v) ? 'on' : ''}">${t}</button>`).join('')}</div>
@@ -140,7 +150,10 @@ function renderStep(i) {
     <div class="onb-foot"><button class="btn primary big" id="onbNext">${i === STEPS.length - 1 ? 'Собрать план' : 'Дальше'}</button></div></main>`;
   const form = $('#onbForm');
   const sync = () => {
-    form.querySelectorAll('input').forEach(inp => { if (inp.value !== '') p[inp.name] = inp.type === 'date' ? inp.value : +inp.value; else delete p[inp.name]; });
+    form.querySelectorAll('input').forEach(inp => { if (inp.name === 'durH' || inp.name === 'durM') return; if (inp.value !== '') p[inp.name] = inp.type === 'date' ? inp.value : +inp.value; else delete p[inp.name]; });
+    const dh = form.querySelector('[name=durH]'), dm = form.querySelector('[name=durM]');
+    if (dh && (document.activeElement === dh || document.activeElement === dm)) { const m = (+dh.value || 0) * 60 + (+dm.value || 0); if (m) { p.duration = m; form.querySelectorAll('.choice button').forEach(b => b.classList.toggle('on', +b.dataset.v === m)); } }
+    const dhint = form.querySelector('#durHint'); if (dhint && p.duration >= 20) dhint.textContent = `Влезет примерно ${E.planFit(p).n} упражнений с разминкой.`;
     $('#onbNext').disabled = !s.ok(p);
   };
   form.addEventListener('input', sync);
@@ -151,6 +164,7 @@ function renderStep(i) {
       const v = b.dataset.v; p[g.dataset.name] = /^\d+$/.test(v) ? +v : v;
       if (g.dataset.name === 'home') { p.home = v === 'yes'; $('#homeEq').classList.toggle('hidden', !p.home); }
       g.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      if (g.dataset.name === 'duration') { const dh = form.querySelector('[name=durH]'), dm = form.querySelector('[name=durM]'); if (dh) { dh.value = Math.floor(p.duration / 60); dm.value = p.duration % 60; } }
     } else if (g.dataset.multi) {
       const arr = p[g.dataset.multi] = p[g.dataset.multi] || []; const v = b.dataset.v;
       const k = arr.indexOf(v); k < 0 ? arr.push(v) : arr.splice(k, 1); b.classList.toggle('on');
@@ -194,13 +208,41 @@ function breakFactor() {
   const last = ds.sort().pop(); const gap = (new Date(t) - new Date(last)) / 86400000;
   return gap > 14 ? 0.88 : 1;
 }
+function wellFactor() { const x = U.well?.[E.today()]; if (!x) return 1; let k = 1; if (x.sleep === 'bad') k -= 0.07; if (x.mood === 'bad') k -= 0.05; if ((x.pain || []).length) k -= 0.05; return Math.max(0.85, k); }
+function healFactor(e) {
+  const t = U.profile.tmpInj; if (!t || t.until >= E.today()) return 1;
+  const end = new Date(t.until + 'T12:00'); if ((new Date() - end) / 864e5 > 14) return 1;
+  const fl = { knees: 'k', back: 'b', shoulders: 's', elbows: 'e' }; const gr = { shoulders: 'shoulders', back: 'lowerback' };
+  return (t.areas || []).some(a => (e.flags || '').includes(fl[a]) || e.g === gr[a]) ? 0.85 : 1;
+}
+function ctxFor(e) { const w = U.weeks[E.weekKey()]; return { exs: U.exs, brk: breakFactor(), deload: !!w?.deload, feel: wellFactor(), heal: healFactor(e), dbMax: U.profile.gym?.dbMax || 0 }; }
 function rxFor(id) {
-  const e = E.exById[id]; const st = exState(id); const rx = E.prescription(U.profile, e, st);
-  rx.brk = breakFactor();
-  rx.w = E.suggestWeight(U.profile, e, st, rx.target, { exs: U.exs, brk: rx.brk }); rx.approx = !E.isCalibrated(st); rx.first = !(st?.n);
+  const e = E.exById[id]; const st = exState(id); const ctx = ctxFor(e); const rx = E.prescription(U.profile, e, st, ctx);
+  rx.brk = ctx.brk; rx.ctx = ctx;
+  rx.w = E.suggestWeight(U.profile, e, st, rx.target, ctx); rx.approx = !E.isCalibrated(st); rx.first = !(st?.n);
   rx.transfer = rx.first && !!E.groupFactor(U.profile, e.g, U.exs);
+  rx.scheme = (!rx.bw && !rx.time && U.scheme?.[id]) || null;
+  rx.plan = schemePlan(rx, e);
   return rx;
 }
+/* дроп-сеты и пирамиды: раскладка весов по подходам */
+function schemePlan(rx, e) {
+  const n = rx.sets, w = rx.w;
+  if (rx.scheme === 'pyr' && n >= 2) return Array.from({ length: n }, (_, k) => { const f = 0.8 + 0.2 * k / (n - 1); return [E.roundW(w * f, e.eq), Math.round(rx.hi + 2 - (rx.hi + 2 - rx.lo) * k / (n - 1))]; });
+  if (rx.scheme === 'drop') return [...Array.from({ length: n - 1 }, () => [w, rx.target]), [w, rx.target], [E.roundW(w * 0.8, e.eq), Math.max(4, rx.target - 2)], [E.roundW(w * 0.6, e.eq), Math.max(4, rx.target - 2)]];
+  return Array.from({ length: n }, () => [w || 0, rx.target]);
+}
+function weightLabel(e) {
+  if (e.eq === 'db' || e.eq === 'kb') return 'в каждой руке';
+  if (E.isPlatform(e)) { const pl = U.notes?.[e.id]?.plat; return pl ? `только блины (+${E.fmtW(pl)} кг платформа)` : 'только блины'; }
+  if (e.eq === 'bb' || e.eq === 'ez') return 'вес с грифом';
+  if (e.eq === 'mc' || e.eq === 'cb') return 'по цифрам тренажёра';
+  return 'рабочий вес';
+}
+function estMinutes(ids) {
+  let m = 10; for (const id of ids) { const e = E.exById[id]; if (!e) continue; const rx = E.prescription(U.profile, e, U.exs[id], ctxFor(e)); m += rx.sets * (45 + rx.rest) / 60 + 1; } return Math.round(m);
+}
+const fmtDur = m => m >= 60 ? `${Math.floor(m / 60)} ч${m % 60 ? ' ' + (m % 60) + ' мин' : ''}` : `${m} мин`;
 function dayDone(w, d) { const ex = w.ex[d] || []; const r = w.res[d] || {}; return ex.length > 0 && ex.every((_, i) => r[i]); }
 
 function renderWeek() {
@@ -226,16 +268,20 @@ function renderWeek() {
     const rest = (E.GOALS[U.profile.goal] || E.GOALS.keep).rest;
     body = `<section class="day-head">
         <div><h2 class="day-title">${esc(E.dayTitle(w, d))}</h2>
-        <p class="muted">${E.DAYS_FULL[d]}, ${date.toLocaleDateString('ru', { day: 'numeric', month: 'long' })}. ${ex.length} упражнений, около ${E.workoutMinutes(ex.length, rest)} минут</p></div>
+        <p class="muted">${E.DAYS_FULL[d]}, ${date.toLocaleDateString('ru', { day: 'numeric', month: 'long' })}. ${ex.length} ${plural(ex.length, 'упражнение', 'упражнения', 'упражнений')}, около ${estMinutes(ex)} мин из твоих ${fmtDur(+U.profile.duration || 60)}</p></div>
         <div class="ring" style="--p:${ex.length ? doneN / ex.length : 0}"><b>${doneN}</b><small>из ${ex.length}</small></div>
       </section>
       <div class="day-tools">
         <button class="chip-btn" data-act="move">${ic('move')} Перенести</button>
         <button class="chip-btn" data-act="savePlan">${ic('pin')} Сохранить как план</button>
+        <button class="chip-btn ${U.well?.[E.today()] ? 'on' : ''}" data-act="well">${ic('heart')} Самочувствие</button>
+        ${store.remote && d === E.dayIdx() ? `<button class="chip-btn ${U.partner?.d === E.today() ? 'on' : ''}" data-act="partner">${ic('users')} Вместе</button>` : ''}
         ${U.plans?.some(x => x.kind === 'day') ? `<button class="chip-btn" data-act="applyDay">${ic('list')} Мой план дня</button>` : ''}
       </div>
+      ${dayBanners(w, d)}
+      ${partnerPanel()}
       ${warmCard(w, d)}
-      <div class="ex-list">${ex.map((id, i) => exCard(id, i, res[i], (w.pins?.[d] || []).includes(id) || goalFor(id))).join('')}</div>
+      <div class="ex-list">${ex.map((id, i) => exCard(id, i, res[i], (w.pins?.[d] || []).includes(id) || goalFor(id), ssRole(w, d, i))).join('')}</div>
       <button class="add-ex" data-act="addEx">${ic('plus')} Добавить упражнение</button>`;
   }
   return `<header class="top"><div><p class="muted small">Привет, ${esc(U.name)}</p><h1 class="h-week">Неделя ${E.userWeekNo(U.createdAt, w.key)}</h1></div></header>
@@ -243,6 +289,15 @@ function renderWeek() {
     <nav class="strip">${strip}</nav>${body}`;
 }
 
+function ssRole(w, d, i) { const a = w.ss?.[d] || []; return a.includes(i) ? 'top' : a.includes(i - 1) ? 'bot' : ''; }
+function dayBanners(w, d) {
+  const out = []; const wn = E.userWeekNo(U.createdAt, w.key);
+  if (w.deload) out.push(`<div class="banner">${ic('leaf')}<span><b>Разгрузочная неделя</b>На подход меньше и веса −10%. Прогресс на паузе — мышцы восстанавливаются.<button class="link" data-act="deloadOff">Отменить</button></span></div>`);
+  else if (wn > 1 && wn % 7 === 0 && w.deloadAsk !== false) out.push(`<div class="banner">${ic('leaf')}<span><b>Пора разгрузиться?</b>Ты тренируешься ${wn - 1} недель подряд. Лёгкая неделя убережёт от застоя и травм.<span class="banner-a"><button class="btn primary sm" data-act="deloadOn">Сделать лёгкой</button><button class="btn ghost sm" data-act="deloadNo">Нет, работаем</button></span></span></div>`);
+  const f = wellFactor(); if (f < 1 && d === E.dayIdx()) out.push(`<div class="banner warn">${ic('heart')}<span><b>Самочувствие так себе</b>Сегодня веса снижены на ${Math.round((1 - f) * 100)}%. Береги себя.</span></div>`);
+  const inj = E.tmpInjActive(U.profile); if (inj.length) out.push(`<div class="banner warn">${ic('heart')}<span><b>Бережём: ${inj.map(a => ({ knees: 'колени', back: 'спина', shoulders: 'плечи', elbows: 'локти' }[a])).join(', ')}</b>До ${fmtDate(U.profile.tmpInj.until)} нагрузку на это место убрали.<button class="link" data-act="injOff">Уже всё прошло</button></span></div>`);
+  return out.join('');
+}
 function warmCard(w, d) {
   const wu = E.warmup(U.profile, w.ex[d], id => U.exs[id], { exs: U.exs, brk: breakFactor() });
   const done = w.warm?.[d];
@@ -259,32 +314,41 @@ function warmCard(w, d) {
     </div></article>`;
 }
 
-function exCard(id, i, r, pinned) {
+function exCard(id, i, r, pinned, ss = '') {
   const e = E.exById[id]; const rx = rxFor(id);
-  const bw = rx.bw || rx.time;
+  const bw = rx.bw || rx.time; const note = U.notes?.[id]?.text;
+  const fav = (U.profile.fav || []).includes(id);
   const weightHtml = bw ? `<div class="rx-w"><b>${rx.time ? 'Планка' : 'Свой вес'}</b><small>${rx.time ? 'время' : 'можно добавить вес'}</small></div>`
-    : `<div class="rx-w"><b>${rx.approx ? '<span class="approx" title="примерно">≈</span>' : ''}${E.fmtW(rx.w)}<em>кг</em></b><small>${e.eq === 'db' || e.eq === 'kb' ? 'в каждой руке' : 'рабочий вес'}</small></div>`;
+    : `<div class="rx-w"><b>${rx.approx ? '<span class="approx" title="примерно">≈</span>' : ''}${E.fmtW(rx.w)}<em>кг</em></b><small>${weightLabel(e)}</small></div>`;
   const status = r ? resultLine(e, r) : '';
-  return `<article class="ex ${r ? 'is-' + r.st : ''}" data-slot="${i}">
-    <button class="ex-media" data-act="info" aria-label="Как делать">${mediaFrames(e)}<span class="ex-group">${E.GROUPS[e.g]}</span>${e.custom ? '<span class="ex-tag own">Своё</span>' : ''}${pinned ? '<span class="ex-tag goal">Цель</span>' : ''}</button>
+  const schemeHtml = rx.scheme === 'pyr' ? `<p class="scheme">Пирамида: ${rx.plan.map(([w, n]) => `${E.fmtW(w)}×${n}`).join(' → ')}</p>`
+    : rx.scheme === 'drop' ? `<p class="scheme">Последний подход — дроп-сет без отдыха: ${rx.plan.slice(-3).map(([w]) => E.fmtW(w)).join(' → ')} кг</p>` : '';
+  return `<article class="ex ${r ? 'is-' + r.st : ''} ${ss ? 'ss-' + ss : ''}" data-slot="${i}">
+    ${ss === 'top' ? `<div class="ss-label">${ic('link')} Суперсет: это и следующее подряд, без отдыха</div>` : ''}
+    <button class="ex-media" data-act="info" aria-label="Как делать">${mediaFrames(e)}<span class="ex-group">${E.GROUPS[e.g]}</span>${e.custom ? '<span class="ex-tag own">Своё</span>' : ''}${pinned ? '<span class="ex-tag goal">Цель</span>' : ''}${fav ? '<span class="ex-fav">⭐</span>' : ''}</button>
     <div class="ex-body">
       <h3 class="ex-name">${esc(e.name)}</h3>
-      <p class="ex-meta">${E.EQUIP[e.eq]}${e.mech === 'c' && e.g !== 'abs' ? ', базовое' : ''}</p>
+      <p class="ex-meta">${E.EQUIP[e.eq]}${e.mech === 'c' && e.g !== 'abs' ? ', базовое' : ''}${TIPS[id] ? ' · <button class="link" data-act="info">как делать</button>' : ''}</p>
+      ${note ? `<p class="ex-note">${ic('note')} ${esc(note)}</p>` : ''}
       <div class="rx"><div class="rx-s"><b>${rx.sets}<i>×</i>${E.repsText(rx)}</b><small>${rx.time ? 'подходы × время' : rx.dp ? `подходы × повторы (диапазон ${rx.lo}–${rx.hi})` : 'подходы × повторы'}</small></div>${weightHtml}</div>
+      ${schemeHtml}
+      ${!r && e.eq === 'bb' && rx.w > 20 ? `<button class="link plates-btn" data-act="plates">Какие блины вешать?</button>` : ''}
       ${!r && rx.first && !bw ? `<p class="first">${rx.transfer ? 'Первый раз: вес посчитан по твоим похожим упражнениям.' : 'Первый раз: вес примерный.'} Впиши, сколько реально сделал — дальше сайт подстроится.</p>` : ''}
       ${!r && !rx.first && !bw && rx.brk < 1 ? `<p class="first">После перерыва вес снижен примерно на 10%, чтобы мышцы и связки втянулись.</p>` : ''}
+      ${!r && !bw && rx.ctx.heal < 1 ? `<p class="first">После травмы вес снижен на 15% — входим аккуратно.</p>` : ''}
       ${status}
       ${r ? `<div class="ex-actions"><button class="btn ghost sm" data-act="edit">Изменить</button><button class="btn ghost sm" data-act="undo">${ic('undo')} Сбросить</button></div>`
         : `<div class="ex-actions">
         <button class="btn primary sm" data-act="done">${ic('check')} Сделал</button>
         <button class="btn soft sm" data-act="part">${ic('half')} Не всё</button>
         <button class="icon-btn sm" data-act="skip" aria-label="Пропустить">${ic('x')}</button>
+        <button class="icon-btn sm" data-act="busy" aria-label="Тренажёр занят">${ic('busy')}</button>
         <button class="icon-btn sm" data-act="swap" aria-label="Заменить упражнение">${ic('shuffle')}</button></div>`}
     </div></article>`;
 }
 function resultLine(e, r) {
   if (r.st === 'skip') return `<p class="res skip">Пропущено</p>`;
-  const feel = { easy: 'легко', ok: 'нормально', hard: 'тяжело' }[r.f] || '';
+  const feel = r.rir != null ? `в запасе ${r.rir}` : ({ easy: 'легко', ok: 'нормально', hard: 'тяжело' }[r.f] || '');
   const sets = r.s.map(([w, n]) => w ? `${E.fmtW(w)}×${n}` : `${n}`).join(', ');
   return `<p class="res ${r.st}">${r.st === 'done' ? 'Сделал' : 'Сделал не всё'}: ${sets}${feel ? `, ${feel}` : ''}</p>`;
 }
@@ -316,8 +380,8 @@ function openLog(slot, mode) {
   const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const e = E.exById[id];
   const prev = w.res[d]?.[slot]; const rx = rxFor(id);
   const bw = rx.bw || rx.time;
-  const rows = prev?.s?.length ? prev.s : Array.from({ length: rx.sets }, () => [rx.w || 0, rx.target]);
-  let feel = prev?.f || 'ok'; let st = mode === 'edit' ? (prev?.st === 'part' ? 'part' : 'done') : mode;
+  const rows = prev?.s?.length ? prev.s : rx.plan;
+  let feel = prev?.f || 'ok'; let rir = prev?.rir ?? 2; const expert = !!U.profile.rir; let st = mode === 'edit' ? (prev?.st === 'part' ? 'part' : 'done') : mode;
   const rowHtml = (s, k) => `<div class="set" data-k="${k}"><span class="set-n">${k + 1}</span>
       ${bw && !s[0] ? `<span class="set-bw">${rx.time ? '' : 'свой вес'}</span>` : `<div class="step" data-f="w"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="decimal" value="${E.fmtW(s[0])}"><button type="button" data-d="1">${ic('plus')}</button><small>кг</small></div>`}
       <div class="step" data-f="r"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="numeric" value="${s[1]}"><button type="button" data-d="1">${ic('plus')}</button><small>${rx.time ? 'сек' : 'повт'}</small></div></div>`;
@@ -327,8 +391,10 @@ function openLog(slot, mode) {
     <p class="muted small" id="stHint"></p>
     <div class="sets">${rows.map(rowHtml).join('')}</div>
     <div class="set-tools"><button class="chip-btn" data-add>${ic('plus')} Подход</button><button class="chip-btn" data-rm>${ic('minus')} Подход</button></div>
-    <p class="sub">Как было?</p>
-    <div class="seg three" id="feelSeg">${[['easy', 'Легко'], ['ok', 'Нормально'], ['hard', 'Тяжело']].map(([v, t]) => `<button data-f="${v}" class="${feel === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+    ${expert ? `<p class="sub">Сколько повторов осталось в запасе в последнем подходе?</p>
+    <div class="seg five" id="rirSeg">${[0, 1, 2, 3, 4].map(v => `<button data-r="${v}" class="${rir === v ? 'on' : ''}">${v === 4 ? '4+' : v}</button>`).join('')}</div>`
+    : `<p class="sub">Как было?</p>
+    <div class="seg three" id="feelSeg">${[['easy', 'Легко'], ['ok', 'Нормально'], ['hard', 'Тяжело']].map(([v, t]) => `<button data-f="${v}" class="${feel === v ? 'on' : ''}">${t}</button>`).join('')}</div>`}
     <button class="btn primary big" id="saveLog">Сохранить</button>`);
   const hint = () => { $('#stHint').textContent = st === 'done' ? 'Проверь цифры и отметь ощущения.' : 'Впиши, сколько реально получилось в каждом подходе.'; };
   hint();
@@ -341,14 +407,18 @@ function openLog(slot, mode) {
     if (st === 'done' && +b.dataset.d < 0) { st = 'part'; $('#stSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.st === st)); hint(); }
   });
   $('[data-add]', el).addEventListener('click', () => { const last = [...sets.children].pop(); const k = sets.children.length; sets.insertAdjacentHTML('beforeend', rowHtml(readRow(last) || [rx.w, rx.target], k)); });
+  if (rx.scheme === 'drop') $('#stHint', el).insertAdjacentHTML('afterend', '<p class="hint">Последние три строки — дроп-сет: снимаешь вес и продолжаешь без отдыха.</p>');
   $('[data-rm]', el).addEventListener('click', () => { if (sets.children.length > 1) sets.lastElementChild.remove(); });
   $('#stSeg', el).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; st = b.dataset.st; $('#stSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); hint(); });
-  $('#feelSeg', el).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; feel = b.dataset.f; $('#feelSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#feelSeg', el)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; feel = b.dataset.f; $('#feelSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#rirSeg', el)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; rir = +b.dataset.r; feel = rir <= 0 ? 'hard' : rir <= 2 ? 'ok' : 'easy'; $('#rirSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
   $('#saveLog', el).addEventListener('click', () => {
     const s = [...sets.children].map(readRow).filter(Boolean);
     const before = { ...(U.exs[id] || {}) };
-    commitResult(slot, { st, s, f: feel });
+    if (expert) feel = rir <= 0 ? 'hard' : rir <= 2 ? 'ok' : 'easy';
+    commitResult(slot, { st, s, f: feel, ...(expert ? { rir } : {}) });
     closeSheet(); renderMain();
+    if (ssRole(w, d, slot) === 'top' && st !== 'skip') { toast('Суперсет: сразу следующее упражнение, без отдыха'); return; }
     const nx = U.exs[id] || {}; const nrx = rxFor(id);
     if (bw) toast(st === 'done' ? (nrx.target > rx.target ? `Записал. В следующий раз ${nrx.target} ${rx.time ? 'сек' : 'повторов'}.` : 'Записал.') : 'Записал. Чуть снизим планку.');
     else if (nx.note === 'up') toast(`Отлично! В следующий раз ${E.fmtW(nrx.w)} кг × ${nrx.target}.`);
@@ -369,11 +439,17 @@ function commitResult(slot, r) {
   const old = w.res[d][slot];
   const before = old ? old.prev : (U.exs[id] ? { ...U.exs[id] } : null);
   if (before) U.exs[id] = { ...before }; else delete U.exs[id];
-  U.exs[id] = E.applyResult(U.exs[id], e, r.s.map(([w, n]) => ({ w, r: n })), r.st, r.f, rxFor(id));
+  const rxNow = rxFor(id);
+  U.exs[id] = E.applyResult(U.exs[id], e, r.s.map(([w, n]) => ({ w, r: n })), r.st, r.f, rxNow);
+  if (w.deload && before) { const k = U.exs[id]; Object.assign(k, { w: before.w, reps: before.reps, fails: before.fails, bonus: before.bonus }); delete k.note; } // в разгрузку не прогрессируем
   w.res[d][slot] = { ...r, prev: before };
   U.logs = U.logs.filter(l => !(l.wk === w.key && l.day === d && l.slot === slot));
-  U.logs.push({ d: E.today(), wk: w.key, day: d, slot, ex: id, s: r.s, st: r.st, f: r.f || null, t: Date.now() });
-  checkGoals(); onEvent('result', { ex: id, r, day: d });
+  // дата — того дня недели, который отмечаешь (если он уже прошёл), иначе сегодня
+  const dd = E.ymd(E.dateOfDay(w.key, d)); const ld = dd < E.today() ? dd : E.today();
+  U.logs.push({ d: ld, wk: w.key, day: d, slot, ex: id, s: r.s, st: r.st, f: r.f || null, t: Date.now(), ...(r.rir != null ? { rir: r.rir } : {}) });
+  U.logs.sort((a, b) => a.d.localeCompare(b.d) || (a.t || 0) - (b.t || 0));
+  if (ld === E.today() && r.st !== 'skip') U.liveAt = Date.now();
+  checkGoals(); updChalVals(); onEvent('result', { ex: id, r, day: d });
   save();
 }
 function undoResult(slot) {
@@ -394,12 +470,48 @@ function openInfo(id, slot = null) {
     ${e.g ? `<div class="kv"><span>Мышцы</span><b>${[E.GROUPS[e.g], ...e.sec.map(g => E.GROUPS[g])].filter(Boolean).join(', ')}</b></div>
     <div class="kv"><span>Инвентарь</span><b>${E.EQUIP[e.eq]}</b></div>` : ''}
     ${st?.e1rm ? `<div class="kv"><span>Твой расчётный максимум</span><b>${E.fmtW(st.e1rm)} кг на 1 раз</b></div>` : ''}
+    ${e.g ? techHtml(e) : ''}
+    ${e.g ? infoTools(e, slot) : ''}
     ${logs.length ? `<button class="btn ghost" data-hist="${id}">История: ${logs.length} ${plural(logs.length, 'запись', 'записи', 'записей')}</button>` : ''}
     ${e.custom && U.custom?.[id] ? `<button class="btn ghost" data-editc="${id}">Изменить упражнение</button>` : ''}
     ${slot != null ? `<button class="btn ghost danger" data-rmslot="${slot}">Убрать из этой тренировки</button>` : ''}`);
   $('#sheet [data-hist]')?.addEventListener('click', () => { closeSheet(); ui.tab = 'progress'; ui.sub = { ex: id }; renderMain(); });
   $('#sheet [data-editc]')?.addEventListener('click', () => openCustomForm(id));
   $('#sheet [data-rmslot]')?.addEventListener('click', () => { removeSlot(ensureWeek(), ui.day, slot); save(); closeSheet(); renderMain(); toast('Убрал из тренировки'); });
+  bindInfoTools(e, slot);
+}
+function techHtml(e) {
+  const t = TIPS[e.id] || GROUP_TIPS[e.g]; if (!t) return '';
+  return `<div class="tech"><p><b>Как делать.</b> ${t[0]}</p><p><b>Частые ошибки.</b> ${t[1]}</p>${TIPS[e.id] ? '' : '<p class="muted small">Общий совет для этой группы мышц.</p>'}</div>`;
+}
+function infoTools(e, slot) {
+  const n = U.notes?.[e.id] || {}; const fav = (U.profile.fav || []).includes(e.id); const ban = (U.profile.ban || []).includes(e.id);
+  const w = U.weeks[E.weekKey()]; const d = ui.day; const canSS = slot != null && slot < (w?.ex[d]?.length || 0) - 1; const isSS = (w?.ss?.[d] || []).includes(slot);
+  const weighted = !E.isBodyweight(e) && !E.isTimed(e);
+  return `<div class="itools">
+    <div class="seg two"><button data-pref="fav" class="${fav ? 'on' : ''}">⭐ Любимое</button><button data-pref="ban" class="${ban ? 'on' : ''}">🚫 Не предлагать</button></div>
+    ${weighted ? `<p class="sub">Схема подходов</p><div class="seg three" id="schemeSeg">${[['', 'Обычные'], ['drop', 'Дроп-сет'], ['pyr', 'Пирамида']].map(([v, t]) => `<button data-sc="${v}" class="${(U.scheme?.[e.id] || '') === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''}
+    ${canSS ? `<button class="btn ${isSS ? 'soft' : 'ghost'}" data-ss="${slot}">${ic('link')} ${isSS ? 'Убрать суперсет' : 'Суперсет со следующим упражнением'}</button>` : ''}
+    <label class="field"><span>Заметка (видно на карточке)</span><textarea id="noteTxt" rows="2" maxlength="140" placeholder="Например: сиденье на 4-ю дырку">${esc(n.text || '')}</textarea></label>
+    ${E.isPlatform(e) ? `<label class="field"><span>Собственный вес тренажёра (платформа, каретка), кг — если знаешь</span><input id="platW" inputmode="decimal" value="${n.plat || ''}" placeholder="например 50"></label><p class="hint">Вписывай в подходы только блины. Платформа учтётся в тоннаже и итогах.</p>` : ''}
+    <button class="btn soft" id="noteSave">Сохранить заметку</button>
+  </div>`;
+}
+function bindInfoTools(e, slot) {
+  const el = $('#sheet'); if (!el) return;
+  el.querySelectorAll('[data-pref]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.pref, other = k === 'fav' ? 'ban' : 'fav'; const p = U.profile;
+    p[k] = p[k] || []; p[other] = (p[other] || []).filter(x => x !== e.id);
+    const on = p[k].includes(e.id); if (on) p[k] = p[k].filter(x => x !== e.id); else p[k].push(e.id);
+    save(); el.querySelectorAll('[data-pref]').forEach(x => x.classList.toggle('on', (p[x.dataset.pref] || []).includes(e.id)));
+    if (k === 'ban' && !on) { toast('Больше не буду предлагать'); if (slot != null) { const w = ensureWeek(); E.replaceExercise(p, w, ui.day, slot); save(); closeSheet(); renderMain(); } }
+    else if (k === 'fav' && !on) toast('Добавил в любимые — буду ставить чаще');
+  }));
+  $('#schemeSeg', el)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; U.scheme = U.scheme || {}; if (b.dataset.sc) U.scheme[e.id] = b.dataset.sc; else delete U.scheme[e.id]; save(); el.querySelectorAll('#schemeSeg button').forEach(x => x.classList.toggle('on', x === b)); renderMain(); });
+  $('[data-ss]', el)?.addEventListener('click', () => { const w = ensureWeek(); const d = ui.day; w.ss = w.ss || {}; const a = w.ss[d] = (w.ss[d] || []).filter(i => i !== slot - 1 && i !== slot + 1);
+    const k = a.indexOf(slot); if (k >= 0) a.splice(k, 1); else a.push(slot); save(); closeSheet(); renderMain(); toast(k >= 0 ? 'Суперсет убран' : 'Суперсет: делай их подряд, отдых после второго'); });
+  $('#noteSave', el)?.addEventListener('click', () => { U.notes = U.notes || {}; const t = $('#noteTxt', el).value.trim(); const pl = parseFloat(($('#platW', el)?.value || '').replace(',', '.'));
+    U.notes[e.id] = { text: t, ...(pl > 0 ? { plat: pl } : {}) }; if (!t && !(pl > 0)) delete U.notes[e.id]; save(); closeSheet(); renderMain(); toast('Заметка сохранена'); });
 }
 function homeEx(id) { for (const h of HOME) for (const [i, n] of h.items) if (i === id) return { id, name: n }; return null; }
 const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 10 || h >= 20) ? b : c; };
@@ -462,7 +574,12 @@ function renderProgress() {
       <div><b>${thisWeek}</b><small>на этой неделе</small></div>
       <div><b>${records}</b><small>${plural(records, 'упражнение', 'упражнения', 'упражнений')} с ростом</small></div>
     </section>
+    ${levelPanel()}
     ${goalsPanel()}
+    ${musclePanel()}
+    ${monthAgoPanel()}
+    ${monthPanel()}
+    ${measPanel()}
     ${achPanel()}
     <section class="panel">
       <div class="panel-h"><h2 class="h2">Вес тела</h2><b class="big-num">${body.length ? E.fmtW(body[body.length - 1].w) : '—'}<em>кг</em></b></div>
@@ -538,7 +655,9 @@ function renderFriend(slug) {
   $('.csub', app)?.classList.add('hidden');
   const ach = ACH.filter(a => f.ach?.[a[0]]);
   const gs = groupScores(f);
-  box.innerHTML = `${ach.length ? `<section class="panel"><h2 class="h2">Ачивки · ${ach.length}</h2><div class="ach-row">${ach.map(a => `<span title="${esc(a[2])}">${a[1]}</span>`).join('')}</div></section>` : ''}
+  box.innerHTML = `${f.status || f.favEx ? `<section class="panel">${f.status ? `<p class="pstatus">«${esc(f.status)}»</p>` : ''}${f.favEx && E.exById[f.favEx] ? `<div class="kv"><span>Любимое упражнение</span><b>${esc(E.exById[f.favEx].name)}</b></div>` : ''}${f.level ? `<div class="kv"><span>Уровень</span><b>${f.level.n} · ${esc(f.level.name)}</b></div>` : ''}</section>` : ''}
+    ${compareHtml(f)}
+    ${ach.length ? `<section class="panel"><h2 class="h2">Ачивки · ${ach.length}</h2><div class="ach-row">${ach.map(a => `<span title="${esc(a[2])}">${a[1]}</span>`).join('')}</div></section>` : ''}
     <section class="panel"><h2 class="h2">Сила по группам</h2><div class="gbars">${RATE_GROUPS.map(g => `<div><span>${E.GROUP_SHORT[g]}</span><i><em style="width:${Math.min(100, (gs[g]?.v || 0) / 1.6)}%"></em></i><b>${gs[g]?.v || '—'}</b></div>`).join('')}</div></section>
     <section class="panel"><h2 class="h2">Рекорды</h2>${recs.length ? `<div class="recs">${recs.map(([id, r]) => `<div class="rec"><span>${esc(E.exById[id]?.name || id)}</span><b>${E.fmtW(r.w)}<em>кг</em> × ${r.r}</b></div>`).join('')}</div>` : '<p class="muted small">Пока без рекордов.</p>'}</section>
     <section class="panel"><h2 class="h2">Что делал в зале</h2>${dates.length ? dates.map(d => `<div class="fday"><p class="fday-d">${fmtDate(d)}</p>${byDate[d].map(l => `<p class="fday-l"><span>${esc(E.exById[l.ex]?.name || l.ex)}</span><b>${l.s.map(([w, r]) => w ? `${E.fmtW(w)}×${r}` : r).join(', ')}</b></p>`).join('')}</div>`).join('') : '<p class="muted small">Пока пусто.</p>'}</section>`;
@@ -550,13 +669,23 @@ function renderProfile() {
   const rows = [
     ['Пол и возраст', `${p.sex === 'f' ? 'Женщина' : 'Мужчина'}, ${E.ageOf(p)}`], ['Рост и вес', `${p.height} см, ${E.fmtW(p.weight)} кг`],
     ['Опыт', E.LEVELS[p.level]], ['Цель', E.GOALS[p.goal]?.name], ['Дни', p.days.map(d => E.DAYS[d]).join(', ')],
-    ['Тренировка', `${p.duration} минут`], ['Формат', p.split === 'full' ? 'Всё тело' : 'По группам мышц'],
+    ['Время в зале', fmtDur(+p.duration || 60)], ['Формат', p.split === 'full' ? 'Всё тело' : 'По группам мышц'],
     ['Ограничения', (p.injuries || []).length ? p.injuries.map(x => ({ knees: 'колени', back: 'спина', shoulders: 'плечи', elbows: 'локти' }[x])).join(', ') : 'нет'],
     ['Дома', p.home ? 'да' + ((p.homeEq || []).length ? ', ' + p.homeEq.map(x => ({ db: 'гантели', bar: 'турник', bands: 'резинки', kb: 'гиря' }[x])).join(', ') : '') : 'нет'],
   ];
-  return `<header class="top"><div class="prof-h"><button class="ava-btn" data-act="avatar" aria-label="Поменять аватарку">${avaHtml(U, 'big')}<i>${ic('camera')}</i></button><div><h1 class="h-sub">${esc(U.name)}</h1><p class="muted small">${store.remote ? 'Синхронизация с друзьями включена' : 'Данные только на этом телефоне'}</p></div></div></header>
+  return `<header class="top"><div class="prof-h"><button class="ava-btn" data-act="avatar" aria-label="Поменять аватарку">${avaHtml(U, 'big')}<i>${ic('camera')}</i></button><div><h1 class="h-sub">${esc(U.name)}</h1><p class="muted small">Уровень ${levelOf().n} · ${levelOf().name}</p><p class="muted small">${store.remote ? 'Синхронизация с друзьями включена' : 'Данные только на этом телефоне'}</p></div></div></header>
     <section class="panel">${rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
       <button class="btn soft" data-act="editProfile">Изменить анкету</button></section>
+    <section class="panel"><button class="row-btn" data-act="status">${ic('user')}<span>Статус и любимое упражнение<small>${esc(U.profile.status || 'Видно друзьям в «Людях»')}</small></span>${ic('chev')}</button></section>
+    <section class="panel"><h2 class="h2">Оформление</h2>${themeRow()}</section>
+    <section class="panel"><h2 class="h2">Серия и данные</h2>
+      <button class="row-btn" data-act="pause">${ic('leaf')}<span>Пауза серии ❄️<small>${pauseNow() ? 'На паузе до ' + fmtDate(pauseNow().to) : 'Заболел или уехал — серия не обнулится'}</small></span>${ic('chev')}</button>
+      <button class="row-btn" data-act="excel">${ic('list')}<span>Выгрузить в Excel<small>Весь журнал, рекорды, вес и замеры одним файлом</small></span>${ic('chev')}</button>
+    </section>
+    <section class="panel"><h2 class="h2">Настройки тренировок</h2>
+      <button class="row-btn" data-act="gym">${ic('dumbbell')}<span>Мой зал<small>${gymText()}</small></span>${ic('chev')}</button>
+      <button class="row-btn" data-act="expert">${ic('target')}<span>Режим для опытных<small>${U.profile.rir ? 'Вкл: оцениваешь повторы в запасе (0–4)' : 'Выкл: «легко / нормально / тяжело»'}</small></span><i class="sw ${U.profile.rir ? 'on' : ''}"></i></button>
+    </section>
     <section class="panel"><h2 class="h2">Как собирать неделю</h2><p class="muted small">${esc(planModeText())}</p>
       <button class="btn soft" data-act="planMode">Настроить</button>
       ${U.plans.length ? `<p class="sub">Мои планы</p>${U.plans.map(x => `<div class="kv"><span>${esc(x.name)} <small class="muted">(${x.kind === 'week' ? 'неделя' : 'день'})</small></span><button class="icon-x" data-act="delPlan" data-id="${x.id}" aria-label="Удалить">${ic('x')}</button></div>`).join('')}` : '<p class="hint">Свой план сохраняется на экране недели: кнопка «Сохранить как план».</p>'}
@@ -570,14 +699,16 @@ function renderProfile() {
 
 /* ---------- таймер отдыха ---------- */
 let audio, sound, wake;
-const SOUND_SRC = null; // свой звук: например 'sounds/timer.mp3' (файл положить в папку sounds)
+const SOUND_SRC = 'sounds/timer.mp3'; // свой звук таймера
 function unlockAudio() {
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
-  if (!sound && SOUND_SRC) { sound = new Audio(SOUND_SRC); sound.preload = 'auto'; sound.volume = 1; sound._ok = null; sound.addEventListener('canplaythrough', () => sound._ok = true, { once: true }); sound.addEventListener('error', () => sound._ok = false, { once: true }); sound.load(); }
+  // звук раскодируем в память один раз — так iOS разрешает играть его по окончании таймера
+  if (!sound && SOUND_SRC && audio) { sound = { buf: null }; fetch(SOUND_SRC).then(r => r.arrayBuffer()).then(b => new Promise((ok, no) => audio.decodeAudioData(b, ok, no))).then(buf => { sound.buf = buf; }).catch(() => {}); }
 }
 function beep() {
   navigator.vibrate?.([300, 120, 300, 120, 300]);
-  if (sound && sound._ok) { try { sound.currentTime = 0; sound.play(); return; } catch {} }
+  if (sound?.buf) { try { const t0 = audio.currentTime + 0.05; const g = audio.createGain(); g.gain.value = 1; g.connect(audio.destination);
+    for (let i = 0; i < 3; i++) { const src = audio.createBufferSource(); src.buffer = sound.buf; src.connect(g); src.start(t0 + i * (sound.buf.duration + 0.18)); } return; } catch {} }
   try {
     const t = audio.currentTime; const comp = audio.createDynamicsCompressor(); comp.connect(audio.destination);
     // три серии по три коротких сигнала — громко и разборчиво даже в шумном зале
@@ -631,12 +762,14 @@ function renderMain() {
   app.innerHTML = `<main class="screen tab-${ui.tab}">${html}</main>
     ${ui.tab === 'friends' ? '' : `<button id="fab" class="fab" aria-label="Таймер отдыха">${ic('timer')}</button>`}
     <nav class="tabbar">${tabs.map(([k, t, i]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${ic(i)}<span>${t}</span></button>`).join('')}</nav>`;
-  tick(); hydrateMedia(app);
+  tick(); hydrateMedia(app); if ($('#partnerList')) loadPartner();
   if (ui.tab === 'friends') loadCompany(); else stopSubs();
   $('.tabbar [data-tab=friends]')?.classList.toggle('has-dot', !!ui.unread);
 }
 
 app.addEventListener('click', ev => {
+  const mg = ev.target.closest('[data-mg]');
+  if (mg) { const st = muscleStatus()[mg.dataset.mg]; const box = $('#mzInfo'); if (box) box.textContent = `${E.GROUPS[mg.dataset.mg]}: ${st.days == null ? 'ещё не тренировал' : st.days === 0 ? 'тренировал сегодня' : `последний раз ${st.days} ${plural(st.days, 'день', 'дня', 'дней')} назад`}${st.sets ? `, на этой неделе ${st.sets} ${plural(st.sets, 'подход', 'подхода', 'подходов')}` : ''}.`; return; }
   const t = ev.target.closest('button, [data-act]'); if (!t) return;
   if (t.dataset.tab) { ui.tab = t.dataset.tab; ui.sub = null; renderMain(); scrollTo(0, 0); return; }
   if (t.id === 'fab') { ui.timer ? (clearInterval(ui.timer.h), ui.timer = null, keepAwake(false), tick(), toast('Таймер остановлен')) : openTimer(); return; }
@@ -645,6 +778,9 @@ app.addEventListener('click', ev => {
   if (t.dataset.back !== undefined) { ui.sub = null; renderMain(); return; }
   if (t.dataset.ex) { ui.sub = { ex: t.dataset.ex }; renderMain(); scrollTo(0, 0); return; }
   if (t.dataset.friend) { ui.sub = { friend: t.dataset.friend }; stopSubs(); renderFriend(t.dataset.friend); scrollTo(0, 0); return; }
+  if (t.dataset.theme) { U.theme = t.dataset.theme; applyTheme(); save(); renderMain(); return; }
+  if (t.dataset.month) { openMonth(t.dataset.month); return; }
+  if (t.dataset.mg) return;
   if (t.dataset.csub) { ui.csub = t.dataset.csub; ui.sub = null; renderMain(); return; }
   if (t.dataset.rmode) { ui.rmode = t.dataset.rmode; loadCompany(); return; }
   if (t.dataset.rg) { ui.rgroup = t.dataset.rg; loadCompany(); return; }
@@ -674,12 +810,35 @@ app.addEventListener('click', ev => {
     case 'undo': undoResult(slot); break;
     case 'skip': commitResult(slot, { st: 'skip', s: [], f: null }); renderMain(); break;
     case 'swap': {
+      const was = w.ex[ui.day][slot]; const sc = U.profile.swapc = U.profile.swapc || {}; sc[was] = (sc[was] || 0) + 1;
+      if (sc[was] === 3) setTimeout(() => toast(`Заметил, что ты часто меняешь «${E.exById[was]?.name}» — буду предлагать реже`, 3600), 2800);
       const r = E.replaceExercise(U.profile, w, ui.day, slot); onEvent('swap', { fate: r.fate }); save(); renderMain();
       const c = $(`.ex[data-slot="${slot}"]`); c?.classList.add('swapped');
       if (r.fate) toast('От судьбы не убежишь: новые варианты закончились, возвращаем отменённые', 3400);
       break;
     }
     case 'move': openMove(); break;
+    case 'busy': {
+      const r = E.replaceExercise(U.profile, w, ui.day, slot, { otherEq: true }); save(); renderMain();
+      $(`.ex[data-slot="${slot}"]`)?.classList.add('swapped');
+      toast(r.none ? 'Другого снаряда на эту мышцу не нашлось' : `Занято — вот на другом снаряде: ${E.exById[r.id].name}`, 3200); break;
+    }
+    case 'plates': openPlates(w.ex[ui.day][slot]); break;
+    case 'well': openWell(); break;
+    case 'deloadOn': w.deload = true; save(); renderMain(); toast('Лёгкая неделя включена'); break;
+    case 'deloadNo': w.deloadAsk = false; save(); renderMain(); break;
+    case 'deloadOff': w.deload = false; w.deloadAsk = false; save(); renderMain(); break;
+    case 'injOff': U.profile.tmpInj = { ...U.profile.tmpInj, until: E.ymd(new Date(Date.now() - 864e5)) }; delete U.weeks[E.weekKey()]; ensureWeek(); save(); renderMain(); toast('Отлично! Первые две недели веса на это место будут чуть ниже'); break;
+    case 'gym': openGym(); break;
+    case 'pause': openPause(); break;
+    case 'newPost': openPost(); break;
+    case 'newChal': openChal(); break;
+    case 'partner': openPartner(); break;
+    case 'partnerRefresh': loadPartner(); break;
+    case 'status': openStatus(); break;
+    case 'excel': exportExcel().catch(() => toast('Не получилось выгрузить')); break;
+    case 'newMeas': openMeas(); break;
+    case 'expert': U.profile.rir = !U.profile.rir; save(); renderMain(); toast(U.profile.rir ? 'Теперь оцениваешь повторы в запасе' : 'Вернул «легко / нормально / тяжело»'); break;
     case 'warmToggle': ui.warmOpen = !ui.warmOpen; t.closest('.warm').classList.toggle('open'); break;
     case 'warmDone': { w.warm = w.warm || {}; w.warm[ui.day] = !w.warm[ui.day]; if (w.warm[ui.day]) onEvent('warm'); ui.warmOpen = !w.warm[ui.day]; save(); renderMain(); if (w.warm[ui.day]) toast('Размялся — теперь в бой'); break; }
     case 'toggle': t.closest('.hcard').classList.toggle('open'); break;
@@ -723,6 +882,11 @@ function firstAch() {
 function checkAchSilent() { const t = toast; toastMute = true; try { checkAch(); } finally { toastMute = false; } }
 var toastMute = false;
 function normalizeUser() {
+  setTimeout(applyTheme, 0); setTimeout(autoMonthPost, 3000);
+  if (!U.mig1) { // старые записи «задним числом» переносим на их день недели
+    for (const l of U.logs || []) { if (!l.wk || l.day == null || l.day < 0) continue; const dd = E.ymd(E.dateOfDay(l.wk, l.day)); if (dd < l.d) l.d = dd; }
+    (U.logs || []).sort((a, b) => a.d.localeCompare(b.d) || (a.t || 0) - (b.t || 0)); U.mig1 = 1;
+  }
   U.custom = U.custom || {}; U.plans = U.plans || []; U.goals = U.goals || []; U.exs = U.exs || {}; U.home = U.home || {};
   E.registerCustom(U.custom, true);
 }
@@ -753,6 +917,7 @@ function compressImage(file, max = 560, q = 0.72) {
 /* удалить упражнение из дня со сдвигом отметок */
 function removeSlot(w, d, k) {
   w.ex[d].splice(k, 1);
+  if (w.ss?.[d]) w.ss[d] = w.ss[d].filter(i => i !== k && i !== k - 1).map(i => i > k ? i - 1 : i);
   for (const key of ['res', 'repl']) {
     const m = w[key]?.[d]; if (!m) continue; const n = {};
     for (const [i, v] of Object.entries(m)) { const j = +i; if (j < k) n[j] = v; else if (j > k) n[j - 1] = v; }
@@ -1060,7 +1225,8 @@ function openAvatar() {
 }
 
 /* ---- статистика (считает каждый сам про себя и публикует) ---- */
-function dayTonnage(d) { let t = 0; for (const l of U.logs) if (l.d === d && l.st !== 'skip') for (const [w, r] of l.s || []) t += (w || 0) * (r || 0); return Math.round(t); }
+function setKg(l, w) { const e = E.exById[l.ex]; if (!w) return 0; return (w + (U.notes?.[l.ex]?.plat || 0)) * E.liftMult(e); }
+function dayTonnage(d) { let t = 0; for (const l of U.logs) if (l.d === d && l.st !== 'skip') for (const [w, r] of l.s || []) t += setKg(l, w) * (r || 0); return Math.round(t); }
 function monthKey(d = new Date()) { return E.ymd(d).slice(0, 7); }
 function progressPct(mk) {
   // средний рост лучшего результата в упражнениях за месяц mk относительно всего, что было до него
@@ -1075,16 +1241,18 @@ function streakWeeks() {
   const byW = {}; for (const d of workoutDates()) { const k = E.weekKey(new Date(d + 'T12:00')); byW[k] = (byW[k] || 0) + 1; }
   let n = 0; const cur = new Date(); cur.setHours(12);
   if ((byW[E.weekKey(cur)] || 0) < need) cur.setDate(cur.getDate() - 7); // текущая неделя ещё не закончилась
-  for (let i = 0; i < 200; i++) { if ((byW[E.weekKey(cur)] || 0) >= need) { n++; cur.setDate(cur.getDate() - 7); } else break; }
+  for (let i = 0; i < 200; i++) { const k = E.weekKey(cur); if ((byW[k] || 0) >= need) { n++; cur.setDate(cur.getDate() - 7); } else if (inPause(E.ymd(cur))) cur.setDate(cur.getDate() - 7); else break; }
   return n;
 }
 function myStats() {
   const wk = E.weekKey(); const mk = monthKey(); const pm = monthKey(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 15));
   const ds = workoutDates();
   const inWk = ds.filter(d => E.weekKey(new Date(d + 'T12:00')) === wk), inM = ds.filter(d => d.startsWith(mk)), inPM = ds.filter(d => d.startsWith(pm));
-  return { wk, mk, pm, wkWorkouts: inWk.length, wkTon: inWk.reduce((a, d) => a + dayTonnage(d), 0), mWorkouts: inM.length, mTon: inM.reduce((a, d) => a + dayTonnage(d), 0), mProg: progressPct(mk), pmProg: progressPct(pm), pmWorkouts: inPM.length, streak: streakWeeks() };
+  const pd = new Date(); pd.setDate(pd.getDate() - 7); const pwk = E.weekKey(pd); const inPW = ds.filter(d => E.weekKey(new Date(d + 'T12:00')) === pwk);
+  const st = streakWeeks(); U.stats = U.stats || {}; if (st > (U.stats.maxStreak || 0)) U.stats.maxStreak = st;
+  return { wk, mk, pm, pwk, wkWorkouts: inWk.length, wkTon: inWk.reduce((a, d) => a + dayTonnage(d), 0), pwWorkouts: inPW.length, pwTon: inPW.reduce((a, d) => a + dayTonnage(d), 0), mWorkouts: inM.length, mTon: inM.reduce((a, d) => a + dayTonnage(d), 0), mProg: progressPct(mk), pmProg: progressPct(pm), pmWorkouts: inPM.length, streak: st, maxStreak: U.stats.maxStreak || st, maxTon: Math.max(0, ...ds.map(dayTonnage)) };
 }
-store.extraPub = () => ({ avatar: U?.avatar || null, stats: U ? myStats() : null, ach: U?.ach || {}, prof: U?.profile ? { sex: U.profile.sex, weight: U.profile.weight, birth: U.profile.birth || null, age: U.profile.age || null } : null });
+store.extraPub = () => ({ liveAt: U?.liveAt || 0, status: U?.profile?.status || '', favEx: U?.profile?.favEx || topEx(), partner: U?.partner || null, chal: U?.chalVals || {}, level: U ? { n: levelOf().n, name: levelOf().name } : null, paused: !!(U && pauseNow()), stats: U ? myStats() : null, ach: U?.ach || {}, prof: U?.profile ? { sex: U.profile.sex, weight: U.profile.weight, birth: U.profile.birth || null, age: U.profile.age || null } : null });
 
 /* ---- силовой индекс ---- */
 const RATE_GROUPS = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'quads', 'hams', 'abs'];
@@ -1133,6 +1301,7 @@ const ACH = [
   ['king', '👑', 'Король горы', 'Первое место в рейтинге любой группы мышц'],
   ['month', '🏆', 'Король месяца', 'Лучший прогресс в компании за прошлый месяц'],
   ['talk', '💬', 'Болтун', '50 сообщений в чате'],
+  ['pair', '🤝', 'Напарники', 'Тренировка вдвоём с другом'],
 ];
 function checkAch(extra = {}) {
   U.ach = U.ach || {}; U.stats = U.stats || {};
@@ -1156,6 +1325,7 @@ function checkAch(extra = {}) {
   for (const id of extra.give || []) give(id);
   for (const id of got) { const a = ACH.find(x => x[0] === id); toast(`${a[1]} Ачивка: «${a[2]}»`, 3600); feedPost('ach', `${vb('получил', 'получила')} ачивку ${a[1]} «${a[2]}»`); }
   if (got.length) save();
+  checkLevel();
   return got;
 }
 function achPanel() {
@@ -1182,6 +1352,7 @@ window.__onEvent = (type, data) => {
       const pb = Math.max(...prev.map(score)); const cb = score(cur);
       if (cb > pb * 1.0001) {
         U.stats.records = (U.stats.records || 0) + 1; if (r.f === 'hard') U.stats.hardRecord = true;
+        setTimeout(() => { confetti(); toast(`🎉 Новый рекорд: ${e.name}!`, 3200); }, 350);
         const best = (cur.s || []).reduce((a, x) => (x[0] > 0 ? E.epley(x[0], x[1]) : x[1]) > (a[0] > 0 ? E.epley(a[0], a[1]) : a[1]) ? x : a, cur.s[0]);
         feedPost('record', `новый рекорд: ${e.name} — ${best[0] ? E.fmtW(best[0]) + ' кг × ' + best[1] : best[1] + ' повт.'}`, { ex });
       }
@@ -1205,10 +1376,19 @@ let unsub = null;
 function stopSubs() { if (unsub) { unsub(); unsub = null; } }
 function renderCompany() {
   const sub = ui.csub || 'feed';
-  const tabs = [['feed', 'Лента'], ['rate', 'Рейтинг'], ['chat', 'Чат'], ['people', 'Люди']];
-  return `<header class="top"><div><h1 class="h-week">Компания</h1></div></header>
-    <div class="seg four csub">${tabs.map(([k, t]) => `<button data-csub="${k}" class="${sub === k ? 'on' : ''}">${t}${k === 'chat' && ui.unread ? `<i class="dotn">${ui.unread}</i>` : ''}</button>`).join('')}</div>
+  const tabs = [['feed', 'Лента'], ['rate', 'Рейтинг'], ['chal', 'Вызовы'], ['chat', 'Чат'], ['people', 'Люди']];
+  const live = (ui.friends || []).filter(isLive);
+  return `<header class="top"><div><h1 class="h-week">Компания</h1>${live.length ? `<p class="live-now"><i class="ldot"></i>Сейчас в зале: ${live.map(f => esc(f.name)).join(', ')}</p>` : ''}</div></header>
+    <div class="seg five csub">${tabs.map(([k, t]) => `<button data-csub="${k}" class="${sub === k ? 'on' : ''}">${t}${k === 'chat' && ui.unread ? `<i class="dotn">${ui.unread}</i>` : ''}</button>`).join('')}</div>
     <div id="friends" class="csub-${sub}"><p class="muted">Загружаю…</p></div>`;
+}
+const isLive = f => f.liveAt && Date.now() - f.liveAt < 90 * 60000;
+function topEx() { const c = {}; for (const l of U?.logs || []) if (l.st !== 'skip') c[l.ex] = (c[l.ex] || 0) + 1; return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || ''; }
+function personRow(f) {
+  return `<button class="frow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}">
+      <span class="ava-wrap">${avaHtml(f)}${isLive(f) ? '<i class="ldot"></i>' : ''}</span><span class="fn">${esc(f.name)}${levelBadge(f.level)}${f.slug === store.me ? ' <small class="inl">(ты)</small>' : ''}
+      <small>${isLive(f) ? 'Сейчас в зале' : f.paused ? 'На паузе ❄️' : f.lastAt ? 'Тренировался ' + relDay(f.lastAt) : 'Ещё не тренировался'}${f.status ? ' · ' + esc(f.status) : ''}</small></span>
+      <b class="fv">${f.workouts || 0}<small>${plural(f.workouts || 0, 'тренировка', 'тренировки', 'тренировок')}</small></b></button>`;
 }
 async function loadCompany() {
   const box = $('#friends'); if (!box) return;
@@ -1218,17 +1398,18 @@ async function loadCompany() {
   }
   const sub = ui.csub || 'feed';
   try {
-    if (!ui.friends) { try { ui.friends = await store.friends(); } catch {} }
-  if (sub === 'feed') return subFeed(box);
+    if (!ui.friends || Date.now() - (ui.friendsAt || 0) > 60000) { try { ui.friends = await store.friends(); ui.friendsAt = Date.now(); } catch {} }
+    const lv = $('.live-now'); const live = (ui.friends || []).filter(isLive);
+    if (!lv && live.length) $('.top > div', app)?.insertAdjacentHTML('beforeend', `<p class="live-now"><i class="ldot"></i>Сейчас в зале: ${live.map(f => esc(f.name)).join(', ')}</p>`);
+    if (sub === 'feed') { weeklyPost(ui.friends || []); return subFeed(box); }
     if (sub === 'chat') return subChat(box);
     const list = await store.friends(); ui.friends = list;
     for (const f of list) if (f.slug !== store.me) E.registerCustom(f.custom, false);
     socialAch(list);
     if (ui.sub?.friend) return renderFriend(ui.sub.friend);
     if (sub === 'rate') return renderRating(box, list);
-    box.innerHTML = list.length ? `<div class="flist">${list.map(f => `<button class="frow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}">
-      ${avaHtml(f)}<span class="fn">${esc(f.name)}${f.slug === store.me ? ' (ты)' : ''}<small>${f.lastAt ? 'Тренировался ' + relDay(f.lastAt) : 'Ещё не тренировался'}${f.ach ? ` · ${Object.keys(f.ach).length} ачивок` : ''}</small></span>
-      <b class="fv">${f.workouts || 0}<small>${plural(f.workouts || 0, 'тренировка', 'тренировки', 'тренировок')}</small></b></button>`).join('')}</div>`
+    if (sub === 'chal') return renderChallenges(box, list);
+    box.innerHTML = list.length ? `<div class="flist">${list.map(personRow).join('')}</div>`
       : '<p class="muted">Пока никого. Скинь друзьям ссылку и код компании.</p>';
   } catch (e) { console.warn(e); box.innerHTML = `<p class="err">Не удалось загрузить. Проверь интернет и открой вкладку ещё раз.</p>`; }
 }
@@ -1244,7 +1425,7 @@ function socialAch(list) {
 /* рейтинг */
 function renderRating(box, list) {
   const mode = ui.rmode || 'idx'; const grp = ui.rgroup || 'all';
-  const modes = [['idx', 'Сила'], ['kg', 'Килограммы'], ['prog', 'Прогресс'], ['act', 'Активность']];
+  const modes = [['idx', 'Сила'], ['kg', 'Кг'], ['prog', 'Прогресс'], ['act', 'Активность'], ['fame', 'Зал славы']];
   let body = '';
   if (mode === 'idx') {
     const rows = list.map(f => ({ f, s: groupScores(f)[grp] })).filter(x => x.s?.v > 0).sort((a, b) => b.s.v - a.s.v);
@@ -1264,15 +1445,17 @@ function renderRating(box, list) {
     body = `${pw ? `<div class="winner">${avaHtml(pw)}<span>Король прошлого месяца<b>${esc(pw.name)}: +${E.fmtW(pw.stats.pmProg)}%</b></span><i>🏆</i></div>` : ''}
       <p class="hint">Насколько в среднем выросли твои результаты в этом месяце. Новички тут часто обгоняют опытных.</p>
       ${rows.map((f, i) => rateRow(i, f, `${f.stats.mProg > 0 ? '+' : ''}${E.fmtW(f.stats.mProg || 0)}%`, `${f.stats.mWorkouts} ${plural(f.stats.mWorkouts, 'тренировка', 'тренировки', 'тренировок')} в этом месяце`)).join('')}`;
+  } else if (mode === 'fame') {
+    body = fameHtml(list);
   } else {
     const rows = list.filter(f => f.stats).sort((a, b) => b.stats.wkWorkouts - a.stats.wkWorkouts || b.stats.wkTon - a.stats.wkTon);
     body = `<p class="hint">Тренировки на этой неделе, тоннаж (сколько всего поднял) и серия недель без пропусков.</p>
       ${rows.map((f, i) => rateRow(i, f, `${f.stats.wkWorkouts}`, `${(f.stats.wkTon || 0).toLocaleString('ru')} кг за неделю · серия ${f.stats.streak} нед.`)).join('')}`;
   }
-  box.innerHTML = `<div class="seg four">${modes.map(([k, t]) => `<button data-rmode="${k}" class="${mode === k ? 'on' : ''}">${t}</button>`).join('')}</div><section class="panel rate">${body}</section>`;
+  box.innerHTML = `<div class="seg five rmodes">${modes.map(([k, t]) => `<button data-rmode="${k}" class="${mode === k ? 'on' : ''}">${t}</button>`).join('')}</div><section class="panel rate">${body}</section>`;
 }
 function rateRow(i, f, val, sub) {
-  return `<button class="rrow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}"><span class="place p${i + 1}">${i < 3 ? ['🥇', '🥈', '🥉'][i] : i + 1}</span>${avaHtml(f)}<span class="fn">${esc(f.name)}<small>${sub}</small></span><b class="rv">${val}</b></button>`;
+  return `<button class="rrow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}"><span class="place p${i + 1}">${i < 3 ? ['🥇', '🥈', '🥉'][i] : i + 1}</span><span class="ava-wrap">${avaHtml(f)}${isLive(f) ? '<i class="ldot"></i>' : ''}</span><span class="fn">${esc(f.name)}${levelBadge(f.level)}<small>${sub}</small></span><b class="rv">${val}</b></button>`;
 }
 
 /* лента */
@@ -1284,16 +1467,20 @@ function subFeed(box) {
 function drawFeed() {
   const box = $('#friends.csub-feed'); if (!box) return;
   const items = ui.feed || []; const people = Object.fromEntries((ui.friends || []).map(f => [f.slug, f]));
-  box.innerHTML = items.length ? items.map(it => {
+  box.innerHTML = `<button class="btn soft newpost" data-act="newPost">${ic('camera')} Пост с фото</button>` + (items.length ? items.map(it => {
     const rs = it.reactions || {}; const counts = {}; for (const v of Object.values(rs)) counts[v] = (counts[v] || 0) + 1;
     const open = ui.openC === it.id; const cm = it.comments || [];
     return `<article class="post" data-post="${esc(it.id)}">
-      <div class="post-h">${avaHtml(people[it.by] || { name: it.name })}<p><b>${esc(it.name)}</b> ${esc(it.text)}<small>${timeAgo(it.at)}</small></p></div>
+      <div class="post-h">${it.type === 'weekly' ? `<span class="ava">📊</span>` : avaHtml(people[it.by] || { name: it.name })}<p><b>${esc(it.name)}</b> ${esc(it.text)}<small>${timeAgo(it.at)}</small></p></div>
+      ${it.photo ? `<div class="post-ph"><img data-media="${esc(it.photo)}" alt=""></div>` : ''}
+      ${it.month ? `<div class="post-card">${monthCardPub(it.month)}</div>` : ''}
+      ${it.rows ? `<div class="post-card"><div class="wrows">${it.rows.map(r => `<p><span>${esc(r.n)}</span><b>${r.w} ${plural(r.w, 'тренировка', 'тренировки', 'тренировок')}</b></p>`).join('')}</div></div>` : ''}
       <div class="post-a">${REACTS.map(r => `<button data-react="${r}" class="${rs[store.me] === r ? 'on' : ''}">${r}${counts[r] ? `<i>${counts[r]}</i>` : ''}</button>`).join('')}
         <button data-comm class="${open ? 'on' : ''}">${ic('chat')}${cm.length ? `<i>${cm.length}</i>` : ''}</button></div>
       ${open ? `<div class="comms">${cm.map(c => `<p><b>${esc(c.name)}</b> ${esc(c.text)}</p>`).join('')}<form class="inline-form" data-cform><input name="c" maxlength="300" placeholder="Комментарий" autocomplete="off"><button class="btn soft sm">Отправить</button></form></div>` : ''}
     </article>`;
-  }).join('') : '<p class="muted">Здесь появятся рекорды, закрытые тренировки и ачивки всей компании.</p>';
+  }).join('') : '<p class="muted">Здесь появятся рекорды, закрытые тренировки и ачивки всей компании.</p>');
+  hydrateMedia(box);
   if (!ui.friends) store.friends().then(l => { ui.friends = l; drawFeed(); }).catch(() => {});
 }
 function timeAgo(t) {
@@ -1304,7 +1491,7 @@ function timeAgo(t) {
 
 /* чат */
 function subChat(box) {
-  stopSubs();
+  stopSubs(); cleanChat();
   box.innerHTML = `<div class="chat" id="chat"></div><form class="chat-in" id="chatForm"><input name="m" maxlength="500" placeholder="Сообщение" autocomplete="off"><button class="btn primary sm" aria-label="Отправить">${ic('send')}</button></form>`;
   unsub = store.remote.sub('chat', 100, items => { ui.chat = items; U.chatRead = items[0]?.at || U.chatRead; ui.unread = 0; drawChat(); }, () => { box.innerHTML = '<p class="err">Чат не загрузился. Проверь интернет. Если сайт только что обновили — проверь, что правила Firebase тоже обновлены.</p>'; });
 }
@@ -1312,7 +1499,7 @@ function drawChat() {
   const c = $('#chat'); if (!c) return; const people = Object.fromEntries((ui.friends || []).map(f => [f.slug, f]));
   const items = (ui.chat || []).slice().reverse();
   c.innerHTML = items.length ? items.map((m, i) => { const mine = m.by === store.me; const first = i === 0 || items[i - 1].by !== m.by;
-    return `<div class="msg ${mine ? 'mine' : ''} ${first ? 'first' : ''}">${!mine && first ? avaHtml(people[m.by] || { name: m.name }, 'sm') : '<span class="ava-sp"></span>'}<div class="bub">${!mine && first ? `<b>${esc(m.name)}</b>` : ''}${esc(m.text)}<small>${new Date(m.at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}</small></div></div>`; }).join('')
+    return `<div class="msg ${mine ? 'mine' : ''} ${first ? 'grp' : ''}">${!mine && first ? avaHtml(people[m.by] || { name: m.name }, 'sm') : '<span class="ava-sp"></span>'}<div class="bub">${!mine && first ? `<b>${esc(m.name)}</b>` : ''}${esc(m.text)}<small>${new Date(m.at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}</small></div></div>`; }).join('')
     : '<p class="muted">Напиши первое сообщение компании 👋</p>';
   c.scrollTop = c.scrollHeight; window.scrollTo(0, document.body.scrollHeight);
   if (!ui.friends) store.friends().then(l => { ui.friends = l; drawChat(); }).catch(() => {});
@@ -1328,11 +1515,487 @@ function watchChat() {
   }); } catch {}
 }
 
+
+/* =====================================================================
+   БОЛЬШОЕ ОБНОВЛЕНИЕ: блины, самочувствие, травма, мой зал, салют
+   ===================================================================== */
+function openPlates(id) {
+  const e = E.exById[id]; const rx = rxFor(id); let total = rx.w; let bar = U.notes?.bar || 20;
+  const el = openSheet(`<h2 class="sheet-title">Блины на гриф</h2>
+    <div class="dur"><label class="field"><span>Вес на штанге, кг</span><input id="plT" inputmode="decimal" value="${E.fmtW(total)}"></label><label class="field"><span>Гриф, кг</span><input id="plB" inputmode="decimal" value="${bar}"></label></div>
+    <div id="plOut"></div><p class="hint">Набор блинов: 25, 20, 15, 10, 5, 2,5 и 1,25 кг. Олимпийский гриф весит 20 кг, женский — 15 кг.</p>`);
+  const draw = () => {
+    total = parseFloat($('#plT', el).value.replace(',', '.')) || 0; bar = parseFloat($('#plB', el).value.replace(',', '.')) || 20;
+    const r = E.plates(total, bar);
+    $('#plOut', el).innerHTML = total <= bar ? '<p class="muted">Только гриф, без блинов.</p>' : `<p class="sub">На каждую сторону</p><div class="plates">${r.per.map(p => `<span class="pl pl${String(p).replace('.', '_')}">${E.fmtW(p)}</span>`).join('')}</div>${r.left > 0 ? `<p class="hint">Точно не собрать: не хватает ${E.fmtW(r.left * 2)} кг.</p>` : ''}`;
+  };
+  el.addEventListener('input', () => { draw(); U.notes = U.notes || {}; U.notes.bar = bar; save(); }); draw();
+}
+function openWell() {
+  const t = E.today(); const x = U.well?.[t] || {}; let sleep = x.sleep || 'ok', mood = x.mood || 'ok'; const pain = new Set(x.pain || []); let weeks = 1;
+  const el = openSheet(`<h2 class="sheet-title">Как ты сегодня?</h2>
+    <p class="sub">Сон</p><div class="seg three" data-k="sleep">${[['bad', 'Плохо'], ['ok', 'Нормально'], ['good', 'Отлично']].map(([v, n]) => `<button data-v="${v}" class="${sleep === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <p class="sub">Настроение и силы</p><div class="seg three" data-k="mood">${[['bad', 'Нет сил'], ['ok', 'Норм'], ['good', 'Огонь']].map(([v, n]) => `<button data-v="${v}" class="${mood === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <p class="sub">Что-то болит?</p><div class="chips" id="painC">${[['shoulders', 'Плечи'], ['back', 'Спина'], ['knees', 'Колени'], ['elbows', 'Локти']].map(([v, n]) => `<button data-v="${v}" class="${pain.has(v) ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <div id="painX" class="${pain.size ? '' : 'hidden'}"><p class="sub">Убрать нагрузку на это место</p><div class="seg three" id="painW"><button data-w="0">Только сегодня</button><button data-w="1" class="on">1 неделя</button><button data-w="2">2 недели</button></div></div>
+    <p class="hint">Если плохо спал или нет сил — сайт снизит веса на сегодня. Если что-то болит — уберёт упражнения на это место.</p>
+    <button class="btn primary big" id="wellSave">Готово</button>`);
+  el.addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    const g = b.parentElement;
+    if (g.dataset.k) { if (g.dataset.k === 'sleep') sleep = b.dataset.v; else mood = b.dataset.v; g.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); }
+    if (g.id === 'painC') { pain.has(b.dataset.v) ? pain.delete(b.dataset.v) : pain.add(b.dataset.v); b.classList.toggle('on'); $('#painX', el).classList.toggle('hidden', !pain.size); }
+    if (g.id === 'painW') { weeks = +b.dataset.w; g.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); }
+  });
+  $('#wellSave', el).addEventListener('click', () => {
+    U.well = U.well || {}; U.well[t] = { sleep, mood, pain: [...pain] };
+    for (const k of Object.keys(U.well)) if ((Date.now() - new Date(k)) / 864e5 > 30) delete U.well[k];
+    if (pain.size) {
+      const until = E.ymd(new Date(Date.now() + (weeks ? weeks * 7 : 0) * 864e5));
+      U.profile.tmpInj = { areas: [...pain], until }; applyInjury(); }
+    save(); closeSheet(); renderMain();
+    const f = wellFactor(); toast(pain.size ? 'Упражнения на больное место убрал. Выздоравливай!' : f < 1 ? `Понял. Сегодня веса ниже на ${Math.round((1 - f) * 100)}%` : 'Отлично, работаем в полную силу 💪');
+  });
+}
+/* травма: убираем из несделанных дней текущей недели всё, что грузит больное место */
+function applyInjury() {
+  const w = ensureWeek(); const p = U.profile;
+  for (const d of Object.keys(w.ex).map(Number)) {
+    for (let k = w.ex[d].length - 1; k >= 0; k--) {
+      if (w.res[d]?.[k]) continue; const e = E.exById[w.ex[d][k]]; if (!e || E.allowed(p, e)) continue;
+      let tries = 0; while (tries++ < 8 && !E.allowed(p, E.exById[w.ex[d][k]])) { const r = E.replaceExercise(p, w, d, k); if (r.none || r.fate) break; }
+      if (!E.allowed(p, E.exById[w.ex[d][k]])) removeSlot(w, d, k);
+    }
+  }
+}
+const GYM_ITEMS = [['bb', 'Штанга'], ['ez', 'EZ-гриф'], ['db', 'Гантели'], ['kb', 'Гири'], ['cb', 'Блоки и кроссовер'], ['mc', 'Тренажёры'], ['smith', 'Смит'], ['lever', 'Рычажные тренажёры (хаммер)']];
+function gymText() { const g = U.profile.gym || {}; const off = GYM_ITEMS.filter(([k]) => g[k] === false).map(([, n]) => n.toLowerCase()); return (off.length ? 'Нет: ' + off.join(', ') : 'Всё есть') + (g.dbMax ? `, гантели до ${g.dbMax} кг` : ''); }
+function openGym() {
+  const g = { ...(U.profile.gym || {}) };
+  const el = openSheet(`<h2 class="sheet-title">Мой зал</h2>
+    <p class="muted small">Отметь, что есть в твоём зале. Чего нет — сайт не будет предлагать.</p>
+    <div class="gym">${GYM_ITEMS.map(([k, n]) => `<button class="row-btn" data-g="${k}"><span>${n}</span><i class="sw ${g[k] !== false ? 'on' : ''}"></i></button>`).join('')}</div>
+    <label class="field"><span>Самые тяжёлые гантели в зале, кг (если знаешь)</span><input id="dbMax" inputmode="numeric" value="${g.dbMax || ''}" placeholder="например 30"></label>
+    <button class="btn primary big" id="gymSave">Сохранить и пересобрать неделю</button>
+    <button class="btn ghost" id="gymNext">Сохранить, начать со следующей недели</button>`, 'tall');
+  el.querySelector('.gym').addEventListener('click', ev => { const b = ev.target.closest('[data-g]'); if (!b) return; const k = b.dataset.g; g[k] = g[k] === false ? true : false; b.querySelector('.sw').classList.toggle('on', g[k] !== false); });
+  const go = now => { const m = parseInt($('#dbMax', el).value); g.dbMax = m > 0 ? m : 0; U.profile.gym = g; if (now) { delete U.weeks[E.weekKey()]; ensureWeek(); } save(); closeSheet(); renderMain(); toast(now ? 'Неделя пересобрана под твой зал' : 'Сохранил. Со следующей недели — под твой зал'); };
+  $('#gymSave', el).addEventListener('click', () => go(true)); $('#gymNext', el).addEventListener('click', () => go(false));
+}
+/* салют за рекорд */
+function confetti() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const c = document.createElement('canvas'); c.className = 'confetti'; document.body.append(c);
+  const dpr = devicePixelRatio || 1; c.width = innerWidth * dpr; c.height = innerHeight * dpr; const x = c.getContext('2d'); x.scale(dpr, dpr);
+  const acc = getComputedStyle(document.documentElement).getPropertyValue('--lime').trim() || '#cdf140';
+  const cols = [acc, '#ffffff', '#ffb43d', '#5ad1ff', '#ff6b5a'];
+  const P = Array.from({ length: 140 }, () => ({ x: innerWidth / 2 + (Math.random() - .5) * 80, y: innerHeight * .55, vx: (Math.random() - .5) * 14, vy: -Math.random() * 16 - 6, r: Math.random() * 6 + 4, a: Math.random() * 6, va: (Math.random() - .5) * .4, c: cols[Math.floor(Math.random() * cols.length)] }));
+  const t0 = performance.now();
+  const step = t => { const k = (t - t0) / 1000; x.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of P) { p.vy += .45; p.x += p.vx; p.y += p.vy; p.a += p.va; x.save(); x.translate(p.x, p.y); x.rotate(p.a); x.globalAlpha = Math.max(0, 1 - k / 2.2); x.fillStyle = p.c; x.fillRect(-p.r / 2, -p.r / 4, p.r, p.r / 2); x.restore(); }
+    if (k < 2.2) requestAnimationFrame(step); else c.remove(); };
+  requestAnimationFrame(step);
+}
+
+
+/* =====================================================================
+   ЛИЧНОЕ: уровни, замеры, карта мышц, месяц назад, итоги месяца, пауза, темы, Excel
+   ===================================================================== */
+const LEVELS = [['Новобранец', 0], ['Любитель железа', 100], ['Завсегдатай', 300], ['Качок', 600], ['Машина', 1000], ['Зверь', 1600], ['Танк', 2500], ['Титан', 3700], ['Чемпион зала', 5200], ['Легенда зала', 7000]];
+function weeksOkTotal() {
+  const need = Math.max(1, Math.ceil((U.profile?.days?.length || 3) * 0.66)); const byW = {};
+  for (const d of workoutDates()) { const k = E.weekKey(new Date(d + 'T12:00')); byW[k] = (byW[k] || 0) + 1; }
+  return Object.values(byW).filter(n => n >= need).length;
+}
+function xpOf() {
+  const logs = U.logs.filter(l => l.st !== 'skip');
+  return workoutDates().length * 30 + logs.length * 3 + (U.stats?.records || 0) * 15 + Object.keys(U.ach || {}).length * 25 + (U.goals || []).filter(g => g.doneAt).length * 100 + weeksOkTotal() * 20;
+}
+function levelOf(xp = xpOf()) {
+  let i = 0; while (i < LEVELS.length - 1 && xp >= LEVELS[i + 1][1]) i++;
+  const cur = LEVELS[i][1], nxt = LEVELS[i + 1]?.[1];
+  return { n: i + 1, name: LEVELS[i][0], xp, next: nxt, prog: nxt ? (xp - cur) / (nxt - cur) : 1 };
+}
+function checkLevel() {
+  const L = levelOf(); if (!U.lvl) { U.lvl = L.n; return; }
+  if (L.n > U.lvl) { U.lvl = L.n; setTimeout(() => { confetti(); toast(`⬆️ Уровень ${L.n}: «${L.name}»!`, 3800); }, 600); feedPost('level', `${vb('дорос', 'доросла')} до уровня ${L.n} — «${L.name}» ⬆️`); save(); }
+}
+function levelBadge(lv) { return lv ? `<span class="lvl" title="${esc(lv.name)}">${lv.n}</span>` : ''; }
+function levelPanel() {
+  const L = levelOf();
+  return `<section class="panel lvlp"><div class="panel-h"><h2 class="h2">Уровень ${L.n} · ${L.name}</h2><b class="muted small">${L.xp} опыта</b></div>
+    <div class="bar"><i style="width:${Math.round(L.prog * 100)}%"></i></div>
+    <p class="muted small">${L.next ? `До «${LEVELS[L.n][0]}» осталось ${L.next - L.xp} опыта.` : 'Максимальный уровень. Ты легенда.'} Опыт: тренировка +30, упражнение +3, рекорд +15, ачивка +25, цель +100, неделя без пропусков +20.</p></section>`;
+}
+
+/* ---- пауза серии ---- */
+function inPause(dateStr) { return (U.pauses || []).some(p => dateStr >= p.from && dateStr <= p.to); }
+function pauseNow() { const t = E.today(); return (U.pauses || []).find(p => t >= p.from && t <= p.to); }
+function openPause() {
+  const cur = pauseNow();
+  const el = openSheet(`<h2 class="sheet-title">Пауза серии ❄️</h2>
+    <p class="muted small">Заболел, уехал, сессия? Поставь паузу — серия недель без пропусков не обнулится, а в компании будет видно, что ты на паузе.</p>
+    ${cur ? `<p>Пауза до <b>${fmtDate(cur.to)}</b>.</p><button class="btn primary big" id="pEnd">Я вернулся, снять паузу</button>`
+      : `<div class="seg four" id="pW">${[1, 2, 3, 4].map(n => `<button data-w="${n}" class="${n === 1 ? 'on' : ''}">${n} нед.</button>`).join('')}</div><button class="btn primary big" id="pGo">Поставить паузу</button>`}`);
+  let wks = 1;
+  $('#pW', el)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; wks = +b.dataset.w; el.querySelectorAll('#pW button').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#pGo', el)?.addEventListener('click', () => { U.pauses = U.pauses || []; U.pauses.push({ from: E.today(), to: E.ymd(new Date(Date.now() + wks * 7 * 864e5)) }); save(); closeSheet(); renderMain(); toast('Пауза включена. Возвращайся!'); });
+  $('#pEnd', el)?.addEventListener('click', () => { cur.to = E.ymd(new Date(Date.now() - 864e5)); save(); closeSheet(); renderMain(); toast('С возвращением! 💪'); });
+}
+
+/* ---- цвета оформления ---- */
+const THEMES = { lime: ['#cdf140', '#141a00', 'Салатовый'], orange: ['#ff9f2e', '#1f1000', 'Оранжевый'], cyan: ['#4fd8ff', '#00161d', 'Голубой'], violet: ['#b48cff', '#140726', 'Фиолетовый'], red: ['#ff5d5d', '#1f0000', 'Красный'], pink: ['#ff7ac6', '#22000f', 'Розовый'] };
+function applyTheme() {
+  const t = THEMES[U?.theme] || THEMES.lime; const r = document.documentElement.style;
+  r.setProperty('--lime', t[0]); r.setProperty('--ink', t[1]);
+  const [R, G, B] = t[0].match(/\w\w/g).map(h => parseInt(h, 16)); r.setProperty('--lime-dim', `rgba(${R},${G},${B},.14)`);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#000000');
+}
+function themeRow() { return `<div class="themes">${Object.entries(THEMES).map(([k, t]) => `<button data-theme="${k}" class="${(U.theme || 'lime') === k ? 'on' : ''}" style="--c:${t[0]}" aria-label="${t[2]}"></button>`).join('')}</div>`; }
+
+/* ---- замеры и фото ---- */
+const MEAS = [['waist', 'Талия'], ['chest', 'Грудь'], ['hips', 'Бёдра'], ['arm', 'Бицепс']];
+function measPanel() {
+  const m = U.meas || []; const last = m[m.length - 1], first = m[0];
+  const photos = m.filter(x => x.photo);
+  return `<section class="panel"><div class="panel-h"><h2 class="h2">Замеры и фото</h2><button class="chip-btn" data-act="newMeas">${ic('plus')} Добавить</button></div>
+    ${last ? `<div class="meas">${MEAS.map(([k, n]) => last[k] ? `<div><small>${n}</small><b>${E.fmtW(last[k])}<em>см</em></b>${first !== last && first[k] ? `<i class="${last[k] - first[k] <= 0 ? 'dn' : 'up'}">${last[k] - first[k] > 0 ? '+' : ''}${E.fmtW(Math.round((last[k] - first[k]) * 10) / 10)}</i>` : ''}</div>` : '').join('')}</div>
+      <p class="muted small">Последний замер ${fmtDate(last.d)}${first !== last ? `, изменения с ${fmtDate(first.d)}` : ''}. Фото видишь только ты.</p>` : '<p class="muted small">Замеряй талию, грудь, бёдра и бицепс раз в 2–4 недели и делай фото в одной позе и свете — так прогресс видно лучше всего. Фото видишь только ты.</p>'}
+    ${photos.length >= 2 ? `<div class="ba"><figure>${photoImg(photos[0].photo)}<figcaption>${fmtDate(photos[0].d)}</figcaption></figure><figure>${photoImg(photos[photos.length - 1].photo)}<figcaption>${fmtDate(photos[photos.length - 1].d)}</figcaption></figure></div>`
+      : photos.length === 1 ? `<div class="ba one"><figure>${photoImg(photos[0].photo)}<figcaption>${fmtDate(photos[0].d)}</figcaption></figure></div>` : ''}
+  </section>`;
+}
+function photoImg(ph) { return ph.startsWith('data:') ? `<img src="${ph}" alt="">` : `<img data-media="${esc(ph.slice(2))}" alt="">`; }
+function openMeas() {
+  let photo = null;
+  const el = openSheet(`<h2 class="sheet-title">Новый замер</h2>
+    <div class="dur">${MEAS.map(([k, n]) => `<label class="field"><span>${n}, см</span><input data-m="${k}" inputmode="decimal"></label>`).join('')}</div>
+    <label class="btn soft">${ic('camera')} <span id="mph">Фото (по желанию)</span><input type="file" accept="image/*" hidden id="mfile"></label>
+    <p class="hint">Фото хранится в общей базе, но в приложении его видишь только ты.</p>
+    <button class="btn primary big" id="msave">Сохранить</button>`, 'tall');
+  $('#mfile', el).addEventListener('change', async ev => { const f = ev.target.files[0]; if (!f) return; try { photo = await compressImage(f, 720, 0.72); $('#mph', el).textContent = 'Фото добавлено ✓'; } catch { toast('Не получилось открыть фото'); } });
+  $('#msave', el).addEventListener('click', async () => {
+    const x = { d: E.today() }; el.querySelectorAll('[data-m]').forEach(i => { const v = parseFloat(i.value.replace(',', '.')); if (v > 0) x[i.dataset.m] = v; });
+    if (Object.keys(x).length < 2 && !photo) return toast('Впиши хотя бы один замер или добавь фото');
+    const b = $('#msave', el); b.disabled = true; b.textContent = 'Сохраняю…';
+    if (photo) { if (store.remote) { try { x.photo = 'm:' + await store.putMedia(photo); } catch { x.photo = photo; } } else x.photo = photo; }
+    U.meas = (U.meas || []).filter(m => m.d !== x.d); U.meas.push(x); U.meas.sort((a, b) => a.d.localeCompare(b.d));
+    save(); closeSheet(); renderMain(); toast('Замер сохранён');
+  });
+}
+
+/* ---- карта мышц ---- */
+function muscleStatus() {
+  const last = {}, sets = {}; const wk = E.weekKey();
+  for (const l of U.logs) { if (l.st === 'skip') continue; const e = E.exById[l.ex]; if (!e) continue;
+    for (const g of [e.g, ...(e.sec || []).slice(0, 2)]) { if (!last[g] || l.d > last[g]) last[g] = l.d; }
+    if (l.wk === wk) sets[e.g] = (sets[e.g] || 0) + (l.s || []).length; }
+  const st = {}; const t = new Date(E.today());
+  for (const g of E.GROUP_ORDER) { const d = last[g] ? Math.round((t - new Date(last[g])) / 864e5) : null; st[g] = { days: d, sets: sets[g] || 0, k: d == null ? 'never' : d <= 2 ? 'load' : d <= 6 ? 'rest' : 'old' }; }
+  return st;
+}
+function bodySvg(side, st) {
+  const R = (g, shape) => `<g class="mz mz-${st[g]?.k || 'never'}" data-mg="${g}">${shape}</g>`;
+  const front = `${R('shoulders', '<circle cx="34" cy="62" r="11"/><circle cx="86" cy="62" r="11"/>')}${R('chest', '<rect x="40" y="56" width="19.5" height="25" rx="7"/><rect x="60.5" y="56" width="19.5" height="25" rx="7"/>')}
+    ${R('biceps', '<ellipse cx="28" cy="93" rx="7" ry="15"/><ellipse cx="92" cy="93" rx="7" ry="15"/>')}${R('forearms', '<ellipse cx="24" cy="126" rx="6" ry="16"/><ellipse cx="96" cy="126" rx="6" ry="16"/>')}
+    ${R('abs', '<rect x="47" y="85" width="26" height="44" rx="8"/>')}${R('quads', '<ellipse cx="50" cy="168" rx="10.5" ry="29"/><ellipse cx="70" cy="168" rx="10.5" ry="29"/>')}${R('calves', '<ellipse cx="49" cy="224" rx="7" ry="19"/><ellipse cx="71" cy="224" rx="7" ry="19"/>')}`;
+  const back = `${R('traps', '<path d="M46 46 L60 40 L74 46 L66 62 L54 62 Z"/>')}${R('shoulders', '<circle cx="34" cy="62" r="11"/><circle cx="86" cy="62" r="11"/>')}
+    ${R('back', '<path d="M42 62 Q60 66 78 62 L76 104 Q60 112 44 104 Z"/>')}${R('lowerback', '<rect x="50" y="108" width="20" height="20" rx="6"/>')}
+    ${R('triceps', '<ellipse cx="28" cy="93" rx="7" ry="15"/><ellipse cx="92" cy="93" rx="7" ry="15"/>')}${R('forearms', '<ellipse cx="24" cy="126" rx="6" ry="16"/><ellipse cx="96" cy="126" rx="6" ry="16"/>')}
+    ${R('hams', '<circle cx="50" cy="140" r="11"/><circle cx="70" cy="140" r="11"/><ellipse cx="50" cy="176" rx="10" ry="22"/><ellipse cx="70" cy="176" rx="10" ry="22"/>')}${R('calves', '<ellipse cx="49" cy="224" rx="8" ry="19"/><ellipse cx="71" cy="224" rx="8" ry="19"/>')}`;
+  return `<svg viewBox="0 0 120 250" class="body"><circle cx="60" cy="22" r="13" class="head"/><rect x="54" y="34" width="12" height="10" class="head"/>${side === 'front' ? front : back}</svg>`;
+}
+function musclePanel() {
+  const st = muscleStatus();
+  return `<section class="panel"><h2 class="h2">Карта мышц</h2>
+    <div class="bodies"><figure>${bodySvg('front', st)}<figcaption>Спереди</figcaption></figure><figure>${bodySvg('back', st)}<figcaption>Сзади</figcaption></figure></div>
+    <div class="mz-legend"><span><i class="mz-load"></i>Нагружено (1–2 дня)</span><span><i class="mz-rest"></i>Отдохнуло</span><span><i class="mz-old"></i>Давно (7+ дней)</span><span><i class="mz-never"></i>Не трогал</span></div>
+    <p class="hint" id="mzInfo">Нажми на мышцу — покажу подробности.</p></section>`;
+}
+
+/* ---- я месяц назад и сейчас ---- */
+function monthAgoPanel() {
+  const t = Date.now(); const now = {}, then = {}, cnt = {};
+  for (const l of U.logs) { if (l.st === 'skip') continue; const age = (t - new Date(l.d + 'T12:00')) / 864e5; const e = E.exById[l.ex]; if (!e) continue;
+    for (const [w, r] of l.s || []) { const v = w > 0 ? E.epley(w, r) : r; const rec = { v, w, r };
+      if (age <= 30) { if (!now[l.ex] || v > now[l.ex].v) now[l.ex] = rec; cnt[l.ex] = (cnt[l.ex] || 0) + 1; } else if (age <= 75) { if (!then[l.ex] || v > then[l.ex].v) then[l.ex] = rec; } } }
+  const ids = Object.keys(now).filter(id => then[id]).sort((a, b) => (cnt[b] || 0) - (cnt[a] || 0)).slice(0, 8);
+  const f = x => x.w ? `${E.fmtW(x.w)}×${x.r}` : `${x.r} повт.`;
+  return `<section class="panel"><h2 class="h2">Месяц назад → сейчас</h2>
+    ${ids.length ? ids.map(id => { const a = then[id], b = now[id]; const pc = Math.round((b.v / a.v - 1) * 100);
+      return `<div class="cmp"><span>${esc(E.exById[id].name)}</span><b>${f(a)} → ${f(b)}</b><i class="${pc > 0 ? 'up' : pc < 0 ? 'dn' : ''}">${pc > 0 ? '+' : ''}${pc}%</i></div>`; }).join('')
+      : '<p class="muted small">Сравнение появится, когда у упражнений будут записи и месяц назад, и сейчас.</p>'}</section>`;
+}
+
+/* ---- итоги месяца ---- */
+const MONTHS = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+function monthSummary(mk) {
+  const logs = U.logs.filter(l => l.st !== 'skip' && l.d.startsWith(mk));
+  const ds = [...new Set(logs.map(l => l.d))]; const tons = ds.reduce((a, d) => a + dayTonnage(d), 0) / 1000;
+  const cnt = {}; for (const l of logs) cnt[l.ex] = (cnt[l.ex] || 0) + 1; const fav = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+  let best = null; const before = {};
+  for (const l of U.logs) if (l.st !== 'skip' && l.d < mk) for (const [w, r] of l.s || []) if (w > 0) before[l.ex] = Math.max(before[l.ex] || 0, E.epley(w, r));
+  for (const l of logs) for (const [w, r] of l.s || []) if (w > 0) { const v = E.epley(w, r); const g = before[l.ex] ? v / before[l.ex] - 1 : 0; if (!best || g > best.g || (g === best.g && w > best.w)) best = { ex: l.ex, w, r, g }; }
+  return { mk, workouts: ds.length, tons: Math.round(tons * 10) / 10, fav, best, prog: progressPct(mk), name: MONTHS[+mk.slice(5) - 1] };
+}
+function monthCard(m) {
+  return `<div class="mcard"><p class="mcard-k">Итоги: ${m.name}</p>
+    <div class="mcard-g"><div><b>${m.workouts}</b><small>${plural(m.workouts, 'тренировка', 'тренировки', 'тренировок')}</small></div><div><b>${E.fmtW(m.tons)}</b><small>тонн поднято</small></div><div><b>${m.prog > 0 ? '+' : ''}${E.fmtW(m.prog)}%</b><small>прогресс</small></div></div>
+    ${m.best ? `<p><small>Лучший результат</small>${esc(E.exById[m.best.ex]?.name || '')}: ${E.fmtW(m.best.w)} кг × ${m.best.r}</p>` : ''}
+    ${m.fav ? `<p><small>Любимое упражнение</small>${esc(E.exById[m.fav]?.name || '')}</p>` : ''}
+    <p class="mcard-f">Дожим · ${esc(U.name)}</p></div>`;
+}
+function openMonth(mk) {
+  const m = monthSummary(mk);
+  const el = openSheet(`${monthCard(m)}<button class="btn primary big" id="mShare">${ic('send')} Поделиться картинкой</button>
+    ${store.remote ? '<button class="btn ghost" id="mFeed">Отправить в ленту компании</button>' : ''}`);
+  $('#mShare', el).addEventListener('click', () => shareMonth(m));
+  $('#mFeed', el)?.addEventListener('click', () => { feedPost('month', `подвёл итоги месяца (${m.name})`, { month: monthPub(m) }); closeSheet(); toast('Отправил в ленту'); });
+}
+function monthPub(m) { return { name: m.name, workouts: m.workouts, tons: m.tons, prog: m.prog, best: m.best ? `${E.exById[m.best.ex]?.name}: ${E.fmtW(m.best.w)} кг × ${m.best.r}` : '', fav: m.fav ? E.exById[m.fav]?.name : '' }; }
+async function shareMonth(m) {
+  const W = 1080, H = 1920; const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  const acc = getComputedStyle(document.documentElement).getPropertyValue('--lime').trim() || '#cdf140';
+  const fnt = (w, s) => `${w} ${s}px Unbounded, -apple-system, Helvetica, Arial, sans-serif`;
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  x.strokeStyle = acc; x.lineWidth = 36; x.beginPath(); x.arc(W - 140, 260, 150, -Math.PI / 2, Math.PI * 1.25); x.stroke();
+  x.fillStyle = acc; x.font = fnt(600, 48); x.fillText('Итоги месяца', 90, 200);
+  x.fillStyle = '#fff'; x.font = fnt(800, 130); x.fillText(m.name[0].toUpperCase() + m.name.slice(1), 90, 360);
+  const big = (v, label, y) => { x.fillStyle = acc; x.font = fnt(800, 200); x.fillText(v, 90, y); x.fillStyle = '#8e9189'; x.font = fnt(500, 46); x.fillText(label, 90, y + 70); };
+  big(String(m.workouts), plural(m.workouts, 'тренировка', 'тренировки', 'тренировок'), 700);
+  big(E.fmtW(m.tons) + ' т', 'поднято за месяц', 1020);
+  big((m.prog > 0 ? '+' : '') + E.fmtW(m.prog) + '%', 'рост результатов', 1340);
+  x.fillStyle = '#fff'; x.font = fnt(500, 40);
+  if (m.best) x.fillText(`Лучшее: ${E.exById[m.best.ex]?.name}`.slice(0, 40), 90, 1560), x.fillText(`${E.fmtW(m.best.w)} кг × ${m.best.r}`, 90, 1620);
+  x.fillStyle = '#8e9189'; x.font = fnt(600, 40); x.fillText(`Дожим · ${U.name}`, 90, 1800);
+  const blob = await new Promise(r => c.toBlob(r, 'image/png')); const file = new File([blob], `dozhim-${m.mk}.png`, { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Итоги месяца' }); return; } catch { return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); toast('Картинка сохранена');
+}
+function monthPanel() {
+  const cur = monthKey(); const pm = monthKey(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 15));
+  const hasPm = U.logs.some(l => l.d.startsWith(pm) && l.st !== 'skip');
+  return `<section class="panel"><h2 class="h2">Итоги месяца</h2><div class="mbtns">
+    <button class="btn soft" data-month="${cur}">${MONTHS[+cur.slice(5) - 1]} (пока)</button>${hasPm ? `<button class="btn soft" data-month="${pm}">${MONTHS[+pm.slice(5) - 1]}</button>` : ''}</div>
+    <p class="hint">Красивая карточка: тренировки, тонны, лучший результат. Можно отправить в сторис или чат. 1-го числа итоги прошлого месяца сами появятся в ленте.</p></section>`;
+}
+function autoMonthPost() {
+  const pm = monthKey(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 15)); U.monthPosted = U.monthPosted || {};
+  if (U.monthPosted[pm] || !store.remote) return; const m = monthSummary(pm); U.monthPosted[pm] = 1; save();
+  if (m.workouts > 0) feedPost('month', `подвёл итоги месяца (${m.name})`, { month: monthPub(m) });
+}
+
+/* ---- выгрузка в Excel (.xlsx без библиотек) ---- */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zip(files) {
+  const enc = new TextEncoder(); const parts = [], central = []; let off = 0;
+  for (const [name, text] of files) {
+    const nb = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, nb.length, true);
+    parts.push(new Uint8Array(h.buffer), nb, data);
+    const c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, nb.length, true); c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), nb); off += 30 + nb.length + data.length;
+  }
+  const csize = central.reduce((a, b) => a + b.length, 0);
+  const e = new DataView(new ArrayBuffer(22)); e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, csize, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, new Uint8Array(e.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function xlsx(sheets) {
+  const x = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const col = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  const sheetXml = rows => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => v === '' || v == null ? '' : typeof v === 'number' ? `<c r="${col(ci)}${ri + 1}"${ri === 0 ? ' s="1"' : ''}><v>${v}</v></c>` : `<c r="${col(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ''}><is><t>${x(v)}</t></is></c>`).join('')}</row>`).join('')}</sheetData></worksheet>`;
+  const files = [
+    ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map(([n], i) => `<sheet name="${x(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>`],
+    ...sheets.map(([, rows], i) => [`xl/worksheets/sheet${i + 1}.xml`, sheetXml(rows)]),
+  ];
+  return zip(files);
+}
+async function exportExcel() {
+  const feelT = { easy: 'легко', ok: 'нормально', hard: 'тяжело' }; const stT = { done: 'сделал', part: 'не всё', skip: 'пропуск' };
+  const j = [['Дата', 'Упражнение', 'Группа мышц', 'Подход', 'Вес, кг', 'Повторы', 'Статус', 'Ощущение']];
+  for (const l of U.logs) { const e = E.exById[l.ex]; const base = [l.d, e?.name || l.ex, E.GROUPS[e?.g] || '']; if (!(l.s || []).length) j.push([...base, '', '', '', stT[l.st] || '', '']);
+    (l.s || []).forEach(([w, r], k) => j.push([...base, k + 1, w || 0, r, stT[l.st] || '', l.rir != null ? `в запасе ${l.rir}` : feelT[l.f] || ''])); }
+  const recs = {}; for (const l of U.logs) if (l.st !== 'skip') for (const [w, r] of l.s || []) { const v = w > 0 ? E.epley(w, r) : r; if (!recs[l.ex] || v > recs[l.ex].v) recs[l.ex] = { v, w, r, d: l.d }; }
+  const rr = [['Упражнение', 'Лучший вес, кг', 'Повторы', 'Расчётный максимум, кг', 'Дата']]; for (const [id, x] of Object.entries(recs)) rr.push([E.exById[id]?.name || id, x.w || 0, x.r, x.w ? Math.round(x.v * 10) / 10 : '', x.d]);
+  const bw = [['Дата', 'Вес, кг'], ...(U.body || []).map(b => [b.d, b.w])];
+  const ms = [['Дата', 'Талия', 'Грудь', 'Бёдра', 'Бицепс'], ...(U.meas || []).map(m => [m.d, m.waist || '', m.chest || '', m.hips || '', m.arm || ''])];
+  const blob = xlsx([['Журнал', j], ['Рекорды', rr], ['Вес тела', bw], ['Замеры', ms]]);
+  const file = new File([blob], `dozhim-${E.today()}.xlsx`, { type: blob.type });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Журнал тренировок' }); return; } catch { return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; document.body.append(a); a.click(); a.remove(); toast('Файл сохранён');
+}
+
+
+/* =====================================================================
+   КОМПАНИЯ: посты с фото, сводка недели, челленджи, Зал славы, напарник, сравнение, статус, очистка чата
+   ===================================================================== */
+function monthCardPub(m) {
+  return `<p class="mcard-k">Итоги: ${esc(m.name)}</p><div class="mcard-g"><div><b>${m.workouts}</b><small>${plural(m.workouts, 'тренировка', 'тренировки', 'тренировок')}</small></div><div><b>${E.fmtW(m.tons)}</b><small>тонн</small></div><div><b>${m.prog > 0 ? '+' : ''}${E.fmtW(m.prog)}%</b><small>прогресс</small></div></div>${m.best ? `<p><small>Лучшее</small>${esc(m.best)}</p>` : ''}`;
+}
+function openPost() {
+  let photo = null;
+  const el = openSheet(`<h2 class="sheet-title">Пост в ленту</h2>
+    <label class="field"><span>Текст</span><textarea id="pTxt" rows="3" maxlength="300" placeholder="Сегодня ноги. Еле дошёл до машины 😅"></textarea></label>
+    <label class="btn soft">${ic('camera')} <span id="pPh">Добавить фото</span><input type="file" accept="image/*" hidden id="pFile"></label>
+    <div id="pPrev"></div>
+    <button class="btn primary big" id="pGo">Опубликовать</button>`, 'tall');
+  $('#pFile', el).addEventListener('change', async ev => { const f = ev.target.files[0]; if (!f) return; try { photo = await compressImage(f, 900, 0.72); $('#pPrev', el).innerHTML = `<img class="pprev" src="${photo}">`; $('#pPh', el).textContent = 'Другое фото'; } catch { toast('Не получилось открыть фото'); } });
+  $('#pGo', el).addEventListener('click', async () => {
+    const text = $('#pTxt', el).value.trim(); if (!text && !photo) return toast('Напиши текст или добавь фото');
+    const b = $('#pGo', el); b.disabled = true; b.textContent = 'Публикую…';
+    try { const extra = {}; if (photo) extra.photo = await store.putMedia(photo); await store.post('feed', { type: 'photo', text: text || 'поделился фото', reactions: {}, comments: [], ...extra }); closeSheet(); toast('Опубликовано'); }
+    catch { b.disabled = false; b.textContent = 'Опубликовать'; toast('Не получилось. Проверь интернет.'); }
+  });
+}
+/* сводка прошлой недели — один пост на всю компанию */
+function weeklyPost(list) {
+  const pd = new Date(); pd.setDate(pd.getDate() - 7); const pwk = E.weekKey(pd);
+  if (ui.weeklyTried === pwk || !list.length) return; ui.weeklyTried = pwk;
+  const val = f => { const s = f.stats || {}; if (s.pwk === pwk) return [s.pwWorkouts || 0, s.pwTon || 0]; if (s.wk === pwk) return [s.wkWorkouts || 0, s.wkTon || 0]; return null; };
+  const rows = list.map(f => ({ f, v: val(f) })).filter(x => x.v && x.v[0] > 0).sort((a, b) => b.v[0] - a.v[0] || b.v[1] - a.v[1]);
+  if (!rows.length) return;
+  const total = rows.reduce((a, x) => a + x.v[0], 0); const top = rows.slice().sort((a, b) => b.v[1] - a.v[1])[0];
+  const mon = E.dateOfDay(pwk, 0), sun = E.dateOfDay(pwk, 6);
+  const text = `за ${mon.getDate()}–${sun.toLocaleDateString('ru', { day: 'numeric', month: 'long' })}: всего ${total} ${plural(total, 'тренировка', 'тренировки', 'тренировок')}.${top.v[1] ? ` Больше всех поднял(а) ${top.f.name}: ${E.fmtW(Math.round(top.v[1] / 100) / 10)} т.` : ''}`;
+  store.postOnce('feed', 'week-' + pwk, { type: 'weekly', name: 'Сводка недели', text, rows: rows.map(x => ({ n: x.f.name, w: x.v[0] })), reactions: {}, comments: [] }).catch(() => {});
+}
+/* челленджи */
+function chalValue(c) {
+  let v = 0; for (const l of U.logs) { if (l.st === 'skip' || l.d < c.from || l.d > c.to) continue;
+    if (c.type === 'reps' && l.ex === c.ex) for (const [, r] of l.s || []) v += r || 0;
+    if (c.type === 'ton') for (const [w, r] of l.s || []) v += setKg(l, w) * (r || 0); }
+  if (c.type === 'workouts') v = workoutDates().filter(d => d >= c.from && d <= c.to).length;
+  return Math.round(v);
+}
+const chalUnit = c => c.type === 'reps' ? 'повт.' : c.type === 'ton' ? 'кг' : 'тренировок';
+async function renderChallenges(box, list) {
+  let chals = []; try { chals = await store.remote.listCol('chal'); } catch { box.innerHTML = '<p class="err">Не удалось загрузить вызовы. Если сайт только что обновили — проверь правила Firebase.</p>'; return; }
+  const t = E.today(); chals = chals.filter(c => c.to >= E.ymd(new Date(Date.now() - 14 * 864e5))).sort((a, b) => b.at - a.at);
+  // свой вклад считаем сами и публикуем
+  U.chalDefs = chals.map(({ id, type, ex, from, to }) => ({ id, type, ex, from, to }));
+  const mine = {}; for (const c of chals) mine[c.id] = chalValue(c);
+  if (JSON.stringify(mine) !== JSON.stringify(U.chalVals || {})) { U.chalVals = mine; save(); }
+  box.innerHTML = `<button class="btn primary newpost" data-act="newChal">${ic('plus')} Новый вызов компании</button>` + (chals.length ? chals.map(c => {
+    const parts = list.map(f => ({ f, v: f.slug === store.me ? mine[c.id] : (f.chal?.[c.id] || 0) })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+    const total = parts.reduce((a, x) => a + x.v, 0); const pct = Math.min(1, total / c.target); const done = total >= c.target; const over = c.to < t;
+    if (done) store.postOnce('feed', 'chal-' + c.id, { type: 'chal', name: 'Вызов выполнен', text: `компания закрыла вызов «${c.title}»: ${total.toLocaleString('ru')} из ${c.target.toLocaleString('ru')} ${chalUnit(c)} 🏆`, reactions: {}, comments: [] }).catch(() => {});
+    return `<article class="chal ${done ? 'done' : over ? 'over' : ''}"><div class="chal-h"><b>${esc(c.title)}</b><small>${done ? 'Выполнено 🏆' : over ? 'Время вышло' : `до ${fmtDate(c.to)}`}</small></div>
+      <div class="chal-n"><b>${total.toLocaleString('ru')}</b> из ${c.target.toLocaleString('ru')} ${chalUnit(c)}</div>
+      <div class="bar"><i style="width:${Math.round(pct * 100)}%"></i></div>
+      <div class="chal-p">${parts.length ? parts.map(x => `<p>${avaHtml(x.f, 'sm')}<span>${esc(x.f.name)}</span><b>${x.v.toLocaleString('ru')}</b></p>`).join('') : '<p class="muted small">Пока никто не начал.</p>'}</div>
+      <p class="muted small">Придумал(а) ${esc(c.name)}</p></article>`;
+  }).join('') : '<p class="muted">Вызов — общая цель на всех: например, 1000 отжиманий за неделю. Каждый вносит свой вклад обычными тренировками.</p>');
+}
+function openChal() {
+  let type = 'reps', ex = 'Pushups', days = 7;
+  const draw = () => openSheet(`<h2 class="sheet-title">Новый вызов</h2>
+    <div class="seg three" id="ct">${[['reps', 'Повторы'], ['ton', 'Тоннаж'], ['workouts', 'Тренировки']].map(([v, n]) => `<button data-t="${v}" class="${type === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+    ${type === 'reps' ? `<button class="btn soft" id="cex">${ic('dumbbell')} ${esc(E.exById[ex]?.name || 'Выбрать упражнение')}</button>` : ''}
+    <label class="field"><span>Цель на всех (${type === 'reps' ? 'повторов' : type === 'ton' ? 'кг' : 'тренировок'})</span><input id="ctg" inputmode="numeric" value="${type === 'reps' ? 1000 : type === 'ton' ? 50000 : 20}"></label>
+    <div class="seg three" id="cd">${[[7, 'Неделя'], [14, '2 недели'], [30, 'Месяц']].map(([v, n]) => `<button data-d="${v}" class="${days === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <p class="hint">Считается всё, что каждый отметит в тренировках за это время, начиная с сегодня.</p>
+    <button class="btn primary big" id="cgo">Бросить вызов</button>`, 'tall', true);
+  const bind = el => {
+    $('#ct', el).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; type = b.dataset.t; bind(draw()); });
+    $('#cd', el).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; days = +b.dataset.d; el.querySelectorAll('#cd button').forEach(x => x.classList.toggle('on', x === b)); });
+    $('#cex', el)?.addEventListener('click', () => openPicker({ mode: 'select', title: 'Упражнение для вызова', cb: id => { ex = id; bind(draw()); } }));
+    $('#cgo', el).addEventListener('click', async () => {
+      const target = parseInt($('#ctg', el).value); if (!(target > 0)) return toast('Впиши цель числом');
+      const unit = type === 'reps' ? '' : type === 'ton' ? ' кг' : ' тренировок';
+      const title = type === 'reps' ? `${target.toLocaleString('ru')} × ${E.exById[ex].name.toLowerCase()}` : type === 'ton' ? `${(target / 1000).toLocaleString('ru')} тонн на всех` : `${target}${unit} на всех`;
+      const c = { title, type, target, from: E.today(), to: E.ymd(new Date(Date.now() + (days - 1) * 864e5)), ...(type === 'reps' ? { ex } : {}) };
+      try { await store.post('chal', c); await store.post('feed', { type: 'chal', text: `${vb('бросил', 'бросила')} вызов компании: «${title}» за ${days === 7 ? 'неделю' : days === 14 ? '2 недели' : 'месяц'} 💥`, reactions: {}, comments: [] }); closeSheet(); loadCompany(); toast('Вызов брошен!'); }
+      catch { toast('Не получилось. Проверь интернет и правила Firebase.'); }
+    });
+  };
+  bind(draw());
+}
+/* Зал славы */
+function fameHtml(list) {
+  const cards = []; const best = (arr, f) => arr.filter(x => f(x) > 0).sort((a, b) => f(b) - f(a))[0];
+  let heavy = null; for (const f of list) for (const [id, r] of Object.entries(f.records || {})) if (r.w > 0 && (!heavy || r.w > heavy.r.w)) heavy = { f, id, r };
+  if (heavy) cards.push(['🏋️', 'Самый тяжёлый вес', heavy.f, `${E.fmtW(heavy.r.w)} кг`, `${E.exById[heavy.id]?.name || ''}, ${fmtDate(heavy.r.d)}`]);
+  for (const [id, t] of [['Barbell_Bench_Press_-_Medium_Grip', 'Жим лёжа'], ['Barbell_Squat', 'Присед'], ['Barbell_Deadlift', 'Становая']]) {
+    const x = best(list, f => f.records?.[id]?.w || 0); if (x) cards.push(['👑', t, x, `${E.fmtW(x.records[id].w)} кг × ${x.records[id].r}`, fmtDate(x.records[id].d)]);
+  }
+  const ton = best(list, f => f.stats?.maxTon || 0); if (ton) cards.push(['🧱', 'Тоннаж за тренировку', ton, `${E.fmtW(Math.round(ton.stats.maxTon / 100) / 10)} т`, 'больше всех за один день']);
+  const str = best(list, f => f.stats?.maxStreak || 0); if (str) cards.push(['🔥', 'Самая длинная серия', str, `${str.stats.maxStreak} нед.`, 'подряд без пропусков']);
+  const wo = best(list, f => f.workouts || 0); if (wo) cards.push(['📅', 'Больше всех тренировок', wo, `${wo.workouts}`, 'за всё время']);
+  const ac = best(list, f => Object.keys(f.ach || {}).length); if (ac) cards.push(['🏆', 'Коллекционер ачивок', ac, `${Object.keys(ac.ach).length}`, `из ${ACH.length}`]);
+  const lv = best(list, f => f.level?.n || 0); if (lv) cards.push(['⬆️', 'Высший уровень', lv, `${lv.level.n}`, lv.level.name]);
+  return cards.length ? `<div class="fame">${cards.map(([em, t, f, v, sub]) => `<button class="fame-c" data-friend="${esc(f.slug)}"><span class="fame-em">${em}</span><small>${t}</small><b>${v}</b><span class="fame-who">${avaHtml(f, 'sm')}${esc(f.name)}</span><small>${esc(sub)}</small></button>`).join('')}</div>` : '<p class="muted">Здесь появятся рекорды компании за всё время.</p>';
+}
+/* напарник */
+async function openPartner() {
+  let list = ui.friends; if (!list) { try { list = ui.friends = await store.friends(); } catch { return toast('Нет связи с базой'); } }
+  const others = list.filter(f => f.slug !== store.me);
+  const el = openSheet(`<h2 class="sheet-title">Тренируемся вместе</h2>
+    <p class="muted small">Выбери напарника. Вы будете видеть сегодняшние подходы друг друга, а в конце получите ачивку «Напарники».</p>
+    ${others.length ? others.map(f => `<button class="prow" data-p="${esc(f.slug)}">${avaHtml(f, 'sm')}<span>${esc(f.name)}<small>${isLive(f) ? 'сейчас в зале' : f.lastAt ? 'тренировался ' + relDay(f.lastAt) : ''}</small></span>${ic('chev')}</button>`).join('') : '<p class="muted">В компании пока никого нет.</p>'}
+    ${U.partner?.d === E.today() ? '<button class="btn ghost" id="pOff">Тренируюсь один</button>' : ''}`);
+  el.addEventListener('click', ev => { const b = ev.target.closest('[data-p]'); if (!b) return; const f = others.find(x => x.slug === b.dataset.p); U.partner = { slug: f.slug, name: f.name, d: E.today() }; save(); closeSheet(); renderMain(); toast(`Тренируешься с ${f.name}. Попроси выбрать тебя в ответ!`); });
+  $('#pOff', el)?.addEventListener('click', () => { U.partner = null; save(); closeSheet(); renderMain(); });
+}
+function partnerPanel() {
+  const p = U.partner; if (!p || p.d !== E.today() || ui.day !== E.dayIdx()) return '';
+  return `<section class="panel partner" id="partnerBox"><div class="panel-h"><h2 class="h2">🤝 С тобой: ${esc(p.name)}</h2><button class="chip-btn" data-act="partnerRefresh">Обновить</button></div><div id="partnerList"><p class="muted small">Загружаю…</p></div></section>`;
+}
+async function loadPartner() {
+  const box = $('#partnerList'); if (!box || !U.partner) return;
+  try {
+    const list = ui.friends = await store.friends(); ui.friendsAt = Date.now(); const f = list.find(x => x.slug === U.partner.slug); if (!f) { box.innerHTML = '<p class="muted small">Напарник не найден.</p>'; return; }
+    const ls = (f.recent || []).filter(l => l.d === E.today()); const mutual = f.partner?.slug === store.me && f.partner?.d === E.today();
+    box.innerHTML = (mutual ? '' : `<p class="hint">${esc(f.name)} ещё не выбрал(а) тебя напарником — попроси нажать «Вместе» у себя.</p>`) + (ls.length ? ls.map(l => `<p class="fday-l"><span>${esc(E.exById[l.ex]?.name || l.ex)}</span><b>${l.s.map(([w, r]) => w ? `${E.fmtW(w)}×${r}` : r).join(', ')}</b></p>`).join('') : `<p class="muted small">${esc(f.name)} сегодня ещё ничего не отметил(а).</p>`);
+    if (mutual && ls.length && workoutDates().includes(E.today())) checkAch({ give: ['pair'] });
+  } catch { box.innerHTML = '<p class="muted small">Нет связи с базой.</p>'; }
+}
+/* сравнение с другом */
+function compareHtml(f) {
+  const me = (ui.friends || []).find(x => x.slug === store.me); if (!me || f.slug === store.me) return '';
+  const a = groupScores(me), b = groupScores(f);
+  const common = Object.keys(me.records || {}).filter(id => f.records?.[id]).slice(0, 12);
+  const sc = r => r.w > 0 ? E.epley(r.w, r.r) : r.r;
+  return `<section class="panel"><h2 class="h2">Ты и ${esc(f.name)}</h2>
+    <div class="vs-legend"><span><i class="me"></i>Ты</span><span><i class="th"></i>${esc(f.name)}</span></div>
+    <div class="vs">${RATE_GROUPS.map(g => { const x = a[g]?.v || 0, y = b[g]?.v || 0; const m = Math.max(x, y, 1);
+      return `<div><span>${E.GROUP_SHORT[g]}</span><i class="me" style="width:${x / m * 100}%"></i><i class="th" style="width:${y / m * 100}%"></i><b>${x || '—'} : ${y || '—'}</b></div>`; }).join('')}</div>
+    ${common.length ? `<p class="sub">Общие упражнения</p>${common.map(id => { const x = me.records[id], y = f.records[id]; const w = sc(x) >= sc(y);
+      return `<div class="cmp"><span>${esc(E.exById[id]?.name || id)}</span><b class="${w ? 'up' : ''}">${x.w ? E.fmtW(x.w) + '×' + x.r : x.r}</b><b class="${!w ? 'up' : ''}">${y.w ? E.fmtW(y.w) + '×' + y.r : y.r}</b></div>`; }).join('')}` : '<p class="muted small">Пока нет общих упражнений.</p>'}
+  </section>`;
+}
+/* статус в профиле */
+function openStatus() {
+  const p = U.profile; let fav = p.favEx || '';
+  const el = openSheet(`<h2 class="sheet-title">Мой профиль для друзей</h2>
+    <label class="field"><span>Статус</span><input id="stTxt" maxlength="40" value="${esc(p.status || '')}" placeholder="на массе, сушусь до лета…"></label>
+    <div class="chips">${['на массе 🍗', 'сушусь до лета ☀️', 'иду на рекорд', 'восстанавливаюсь', 'просто кайфую'].map(t => `<button data-s="${t}">${t}</button>`).join('')}</div>
+    <p class="sub">Любимое упражнение</p><button class="btn soft" id="stFav">${ic('dumbbell')} ${esc(E.exById[fav]?.name || (topEx() ? E.exById[topEx()]?.name + ' (чаще всего)' : 'Выбрать'))}</button>
+    <button class="btn primary big" id="stSave">Сохранить</button>`, 'tall', true);
+  el.addEventListener('click', ev => { const b = ev.target.closest('[data-s]'); if (b) $('#stTxt', el).value = b.dataset.s; });
+  $('#stFav', el).addEventListener('click', () => { const keep = $('#stTxt', el).value; openPicker({ mode: 'select', title: 'Любимое упражнение', cb: id => { p.favEx = id; p.status = keep; save(); openStatus(); } }); });
+  $('#stSave', el).addEventListener('click', () => { p.status = $('#stTxt', el).value.trim(); save(); closeSheet(); renderMain(); toast('Профиль обновлён'); });
+}
+/* вклад в вызовы пересчитываем после каждой тренировки, список вызовов — при входе */
+function updChalVals() { if (!U.chalDefs?.length) return; const v = {}; for (const c of U.chalDefs) v[c.id] = chalValue(c); U.chalVals = v; }
+async function refreshChal() {
+  if (!store.remote || !U?.profile) return;
+  try { const t = E.ymd(new Date(Date.now() - 14 * 864e5)); const cs = (await store.remote.listCol('chal')).filter(c => c.to >= t);
+    U.chalDefs = cs.map(({ id, type, ex, from, to }) => ({ id, type, ex, from, to })); const before = JSON.stringify(U.chalVals || {}); updChalVals();
+    if (JSON.stringify(U.chalVals || {}) !== before) save(); } catch {}
+}
+/* чат: удаляем сообщения старше 3 дней */
+function cleanChat() { if (!store.remote || ui.chatCleaned) return; ui.chatCleaned = 1; store.remote.delOld('chat', Date.now() - 3 * 864e5).catch(() => {}); }
+
 /* ---------- старт ---------- */
 (async function boot() {
   splash();
   await store.init();
-  U = store.user; if (U) { normalizeUser(); firstAch(); watchChat(); }
+  U = store.user; if (U) { normalizeUser(); firstAch(); watchChat(); refreshChal(); }
   store.onSync = ok => { if (!ok) toast('Нет связи с базой. Сохранил на телефоне, отправлю позже.'); };
   if (!U) renderLogin(); else renderMain();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

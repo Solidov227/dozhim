@@ -40,6 +40,11 @@ async function firebaseRemote(cfg, getTeam) {
     async add(col, id, doc) { await fs.setDoc(fs.doc(db, 'teams', getTeam(), col, id), doc); },
     async react(id, slug, emoji) { await fs.updateDoc(fs.doc(db, 'teams', getTeam(), 'feed', id), { ['reactions.' + slug]: emoji || fs.deleteField() }); },
     async comment(id, c) { await fs.updateDoc(fs.doc(db, 'teams', getTeam(), 'feed', id), { comments: fs.arrayUnion(c) }); },
+    async listCol(col) { const q = await fs.getDocs(fs.collection(db, 'teams', getTeam(), col)); return q.docs.map(d => ({ id: d.id, ...d.data() })); },
+    // создать документ, только если такого ещё нет (сводка недели, итог челленджа — один раз на всех)
+    async addOnce(col, id, doc) { const r = fs.doc(db, 'teams', getTeam(), col, id); const s = await fs.getDoc(r); if (s.exists()) return false; await fs.setDoc(r, doc); return true; },
+    // удалить старое (чат старше N дней)
+    async delOld(col, before) { const q = await fs.getDocs(fs.query(fs.collection(db, 'teams', getTeam(), col), fs.where('at', '<', before), fs.limit(100))); await Promise.all(q.docs.map(d => fs.deleteDoc(d.ref))); return q.size; },
     sub(col, n, cb, onErr) {
       const q = fs.query(fs.collection(db, 'teams', getTeam(), col), fs.orderBy('at', 'desc'), fs.limit(n));
       return fs.onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), e => onErr && onErr(e));
@@ -61,6 +66,9 @@ function demoRemote() {
     async add(col, id, doc) { const d = db(); d[col] = d[col] || {}; d[col][id] = doc; save(d); },
     async react(id, slug, emoji) { const d = db(); const f = d.feed[id]; f.reactions = f.reactions || {}; if (emoji) f.reactions[slug] = emoji; else delete f.reactions[slug]; save(d); },
     async comment(id, c) { const d = db(); const f = d.feed[id]; (f.comments = f.comments || []).push(c); save(d); },
+    async listCol(col) { return Object.entries(db()[col] || {}).map(([id, v]) => ({ id, ...v })); },
+    async addOnce(col, id, doc) { const d = db(); d[col] = d[col] || {}; if (d[col][id]) return false; d[col][id] = doc; save(d); return true; },
+    async delOld(col, before) { const d = db(); let n = 0; for (const [k, v] of Object.entries(d[col] || {})) if (v.at < before) { delete d[col][k]; n++; } save(d); return n; },
     sub(col, n, cb) {
       let last = '';
       const run = () => { const items = Object.entries(db()[col] || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.at - a.at).slice(0, n); const k = JSON.stringify(items); if (k !== last) { last = k; cb(items); } };
@@ -164,6 +172,7 @@ export const store = {
   },
   async getMedia(id) { return this.remote ? this.remote.getMedia(id) : null; },
   newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); },
+  async postOnce(col, id, doc) { if (!this.remote) return false; return this.remote.addOnce(col, id, { ...doc, by: this.me, name: doc.name || this.user.name, pin: this.user.pin, at: Date.now() }); },
   async post(col, doc) { if (!this.remote) return; const id = this.newId(); await this.remote.add(col, id, { ...doc, by: this.me, name: this.user.name, pin: this.user.pin, at: Date.now() }); return id; },
 
   async friends() {

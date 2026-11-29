@@ -117,7 +117,18 @@ function permutations(arr) {
   const out = []; arr.forEach((x, i) => permutations(arr.slice(0, i).concat(arr.slice(i + 1))).forEach(p => out.push([x, ...p]))); return out;
 }
 
-export function exercisesPerDay(duration) { return { 45: 5, 60: 6, 75: 7, 90: 8 }[duration] || 6; }
+/* Сколько упражнений влезает в твоё время в зале.
+   Разминка ~10 мин + на каждое упражнение: подходы × (≈45 сек работы + отдых) + минута на переход. */
+export function planFit(profile) {
+  const M = Math.max(20, Math.min(240, +profile.duration || 60));
+  const G = GOALS[profile.goal] || GOALS.keep;
+  const perEx = sets => sets * (45 + G.rest) / 60 + 1;
+  const avgSets = (G.c[0] + G.i[0]) / 2;
+  let cut = 0, n = Math.floor((M - 10) / perEx(avgSets));
+  while (n < 4 && cut < 2 && avgSets - cut > 2) { cut++; n = Math.floor((M - 10) / perEx(avgSets - cut)); }
+  return { n: Math.max(3, Math.min(10, n)), cut, minutes: M };
+}
+export function exercisesPerDay(duration, profile = {}) { return planFit({ ...profile, duration }).n; }
 
 /* ---------- профиль → неделя ---------- */
 export const GROUP_ORDER = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'quads', 'hams', 'calves', 'abs', 'traps', 'forearms', 'lowerback'];
@@ -137,7 +148,7 @@ export function groupsTitle(groups) { return GROUP_ORDER.filter(g => groups.incl
 /* opts: { plans — сохранённые планы, goals — цели } */
 export function buildWeek(profile, wk, uid, opts = {}) {
   const days = [...profile.days].sort((a, b) => a - b);
-  const n = exercisesPerDay(profile.duration);
+  const n = planFit(profile).n;
   const wnum = weekNum(wk);
   const week = { key: wk, n, plan: {}, ex: {}, repl: {}, res: {}, titles: {} };
   const mode = profile.planMode || 'auto';
@@ -218,10 +229,32 @@ export function applyGoalPins(week, goals) {
 /* ---------- подбор упражнений ---------- */
 const LEVEL_OK = { b: ['b'], i: ['b', 'i'], e: ['b', 'i', 'e'] };
 const EQ_WEIGHT = { bb: 2.2, db: 2.2, cb: 2, mc: 2, ez: 1.4, bw: 1.2, ot: 0.9, kb: 0.45 };
-function avoidFlags(profile) { return (profile.injuries || []).map(x => ({ knees: 'k', back: 'b', shoulders: 's', elbows: 'e' }[x])).filter(Boolean); }
+const INJ_FLAG = { knees: 'k', back: 'b', shoulders: 's', elbows: 'e' };
+const INJ_GROUPS = { shoulders: ['shoulders'], back: ['lowerback'], knees: [], elbows: [] };
+export function tmpInjActive(profile) { const t = profile.tmpInj; return t && t.until >= today() ? t.areas || [] : []; }
+function avoidFlags(profile) { return [...(profile.injuries || []), ...tmpInjActive(profile)].map(x => INJ_FLAG[x]).filter(Boolean); }
+export function bannedGroups(profile) { return new Set(tmpInjActive(profile).flatMap(a => INJ_GROUPS[a] || [])); }
+/* мой зал: что есть в зале */
+export function eqKind(e) { if (/Smith/.test(e.id)) return 'smith'; if (/Leverage/.test(e.id)) return 'lever'; return e.eq; }
+export function gymOk(profile, e) {
+  const g = profile.gym; if (!g || e.custom) return true;
+  const k = eqKind(e); return g[k] !== false;
+}
+/* можно ли вообще предлагать упражнение этому человеку */
+export function allowed(profile, e, strict = true) {
+  if ((profile.ban || []).includes(e.id)) return false;
+  if (!gymOk(profile, e)) return false;
+  if (bannedGroups(profile).has(e.g)) return false;
+  if (strict) { const av = avoidFlags(profile); if (av.some(f => (e.flags || '').includes(f))) return false; }
+  return true;
+}
 export function preferredPool(profile, group, mech) {
-  const av = avoidFlags(profile);
-  return ALL.filter(e => e.g === group && LEVEL_OK[profile.level || 'b'].includes(e.lvl) && !av.some(f => e.flags.includes(f)) && (!mech || e.mech === mech));
+  return ALL.filter(e => e.g === group && LEVEL_OK[profile.level || 'b'].includes(e.lvl) && allowed(profile, e) && (!mech || e.mech === mech));
+}
+function prefWeight(profile, e) {
+  let k = 1; if ((profile.fav || []).includes(e.id)) k *= 4;
+  if ((profile.swapc?.[e.id] || 0) >= 3) k *= 0.15; // постоянно заменяет — почти не предлагаем
+  return k;
 }
 function pattern(e) { const m = e.id.match(/Squat|Deadlift|Bench_Press|Chest_Press|Leg_Press|Lunge/); return m ? m[0] : null; }
 function slotPick(profile, group, mech, used, r) {
@@ -229,19 +262,26 @@ function slotPick(profile, group, mech, used, r) {
   const fresh = l => { const f = l.filter(e => !pattern(e) || !pats.has(pattern(e))); return f.length ? f : l; };
   let pool = fresh(preferredPool(profile, group, mech).filter(e => !used.has(e.id)));
   if (!pool.length) pool = preferredPool(profile, group, null).filter(e => !used.has(e.id));
-  if (!pool.length) pool = ALL.filter(e => e.g === group && !used.has(e.id));
+  if (!pool.length) pool = ALL.filter(e => e.g === group && !used.has(e.id) && allowed(profile, e, false));
   if (!pool.length) return null;
   const first = used.size < 2;
-  return pickWeighted(pool, e => (e.staple ? (first ? 10 : 5) : 1) * eqWeight(e), r).id;
+  return pickWeighted(pool, e => (e.staple ? (first ? 10 : 5) : 1) * eqWeight(e) * prefWeight(profile, e), r).id;
 }
 function eqWeight(e) {
   if (e.eq === 'bw') return { abs: 1.5, back: 1.2, triceps: 0.8, chest: 0.5 }[e.g] ?? 0.25;
   return EQ_WEIGHT[e.eq] || 1;
 }
-export function pickDay(profile, block, n, seed) { return pickSlots(profile, BLOCKS[block].slots.slice(0, n), seed); }
+export function pickDay(profile, block, n, seed) {
+  const bg = bannedGroups(profile);
+  let base = BLOCKS[block].slots.filter(x => !bg.has(x[0])); if (!base.length) base = BLOCKS[block].slots;
+  const slots = base.slice(0, n);
+  for (let i = 0; slots.length < n && i < 20; i++) slots.push([base[i % base.length][0], 'i']);
+  return pickSlots(profile, slots, seed);
+}
 export function pickSlots(profile, slots, seed) {
   const r = rng(seed); const used = new Set(); const out = [];
-  for (const [g, m] of slots) { const id = slotPick(profile, g, m, used, r); if (id) { used.add(id); out.push(id); } }
+  const bg = bannedGroups(profile);
+  for (const [g, m] of slots.filter(x => !bg.has(x[0]))) { const id = slotPick(profile, g, m, used, r); if (id) { used.add(id); out.push(id); } }
   return out;
 }
 /* поиск по названию для «Добавить упражнение» */
@@ -254,8 +294,9 @@ export function searchExercises(q, group, extra = []) {
 
 /* Замена: сначала новые подходящие, потом вообще любые на эту группу,
    и только когда всё перебрано — по кругу возвращаются отменённые. */
-export function replaceExercise(profile, week, day, slot) {
-  const cur = week.ex[day][slot]; const g = exById[cur].g;
+export function replaceExercise(profile, week, day, slot, opts = {}) {
+  const cur = week.ex[day][slot]; const g = exById[cur].g; const ck = eqKind(exById[cur]);
+  const eqf = e => !opts.otherEq || eqKind(e) !== ck; // «тренажёр занят» — только другой снаряд
   const st = week.repl[day]?.[slot] || { seen: [cur], rej: [] };
   if (!st.seen.includes(cur)) st.seen.push(cur);
   if (!st.rej.includes(cur)) st.rej.push(cur);
@@ -263,15 +304,15 @@ export function replaceExercise(profile, week, day, slot) {
   const seen = new Set(st.seen);
   const r = Math.random;
   let fate = false;
-  let pool = preferredPool(profile, g, null).filter(e => !seen.has(e.id) && !others.has(e.id));
-  if (!pool.length) pool = ALL.filter(e => e.g === g && !seen.has(e.id) && !others.has(e.id));
+  let pool = preferredPool(profile, g, null).filter(e => !seen.has(e.id) && !others.has(e.id) && eqf(e));
+  if (!pool.length) pool = ALL.filter(e => e.g === g && !seen.has(e.id) && !others.has(e.id) && eqf(e) && allowed(profile, e, false));
   if (!pool.length) {
     fate = true;
-    pool = st.rej.filter(id => id !== cur && !others.has(id)).map(id => exById[id]);
-    if (!pool.length) pool = ALL.filter(e => e.g === g && e.id !== cur && !others.has(e.id));
-    if (!pool.length) return { id: cur, fate: true };
+    pool = st.rej.filter(id => id !== cur && !others.has(id)).map(id => exById[id]).filter(e => e && eqf(e));
+    if (!pool.length) pool = ALL.filter(e => e.g === g && e.id !== cur && !others.has(e.id) && eqf(e));
+    if (!pool.length) return { id: cur, fate: true, none: true };
   }
-  const next = pickWeighted(pool, e => (e.staple ? 3 : 1) * eqWeight(e), r).id;
+  const next = pickWeighted(pool, e => (e.staple ? 3 : 1) * eqWeight(e) * prefWeight(profile, e), r).id;
   if (!st.seen.includes(next)) st.seen.push(next);
   week.repl[day] = week.repl[day] || {}; week.repl[day][slot] = st;
   week.ex[day][slot] = next;
@@ -290,7 +331,7 @@ export function isBirthday(p) { if (!p.birth) return false; const n = new Date()
 
 /* Двойная прогрессия: в диапазоне повторов (например 8–10) сначала добираем повторы,
    дошли до верха — прибавляем вес и снова начинаем с низа диапазона. */
-export function prescription(profile, e, st) {
+export function prescription(profile, e, st, ctx = {}) {
   const G = GOALS[profile.goal] || GOALS.keep;
   let [sets, lo, hi] = e.mech === 'c' && e.g !== 'abs' && e.g !== 'calves' ? G.c : G.i;
   if (e.g === 'abs' || e.g === 'calves' || e.g === 'forearms') { lo = Math.max(lo, 12); hi = Math.max(hi, 20); sets = Math.min(sets, 3); }
@@ -302,6 +343,7 @@ export function prescription(profile, e, st) {
     return { sets, lo: t, hi: t, target: t, bw: true, rest: G.rest };
   }
   const target = Math.max(lo, Math.min(hi, st?.reps || lo));
+  sets = Math.max(2, sets - planFit(profile).cut - (ctx.deload ? 1 : 0));
   return { sets, lo, hi, target, rest: G.rest, dp: lo !== hi };
 }
 const RATIO = {
@@ -349,6 +391,16 @@ export function stepUp(w, eq) {
   return w + 2.5;
 }
 export function epley(w, r) { return w * (1 + r / 30); }
+/* сколько реально поднято за подход (для тоннажа): гантели и гири — две руки, плюс вес платформы */
+export function liftMult(e) { if (!e) return 1; if ((e.eq === 'db' || e.eq === 'kb') && !/One-Arm|One_Arm|Single|One-Legged|One Arm|Alternat/i.test(e.id)) return 2; return 1; }
+export const PLATFORM = /Leg_Press|Hack_Squat|Calf_Press|Calf-Machine|Standing_Calf_Raises|Seated_Calf_Raise|Lying_Machine_Squat|Smith|Sled|Chair_Squat/;
+export function isPlatform(e) { return !!e && e.eq === 'mc' && PLATFORM.test(e.id) || /Smith/.test(e?.id || ''); }
+/* плиты на штангу: что вешать на каждую сторону */
+export function plates(total, bar = 20) {
+  let side = Math.max(0, (total - bar) / 2); const out = [];
+  for (const p of [25, 20, 15, 10, 5, 2.5, 1.25]) { while (side >= p - 1e-9) { out.push(p); side = Math.round((side - p) * 100) / 100; } }
+  return { per: out, left: side };
+}
 
 /* Сила из похожих упражнений: насколько ты сильнее/слабее «нормы» в этой группе мышц */
 export function groupFactor(p, g, exs) {
@@ -371,7 +423,9 @@ export function suggestWeight(p, e, st, reps, ctx = {}) {
     const f = groupFactor(p, e.g, ctx.exs);
     w = roundW(estimate1RM(p, e) * (f ? f * 0.9 : 0.85) / (1 + reps / 30), e.eq);
   }
-  if (ctx.brk && ctx.brk < 1) w = roundW(w * ctx.brk, e.eq);
+  const k = (ctx.brk || 1) * (ctx.deload ? 0.9 : 1) * (ctx.feel || 1) * (ctx.heal || 1);
+  if (k < 1) w = roundW(w * k, e.eq);
+  if (e.eq === 'db' && ctx.dbMax && w > ctx.dbMax) w = ctx.dbMax;
   return w;
 }
 export function isCalibrated(st) { return (st?.n || 0) >= 2; }
