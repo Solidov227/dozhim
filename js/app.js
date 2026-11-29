@@ -67,7 +67,7 @@ function toast(msg, ms = 2600) {
 function save() { store.save(); }
 
 /* ---------- мотивация ---------- */
-const SPLASH_PHOTOS = 8; // фото лежат в img/splash/1.jpg … 8.jpg
+const SPLASH_PHOTOS = 15; // фото лежат в img/splash/1.jpg … 15.jpg
 function splash() {
   const phrase = PHRASES[Math.floor(Math.random() * PHRASES.length)];
   const el = document.createElement('div'); el.className = 'splash';
