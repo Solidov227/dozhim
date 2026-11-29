@@ -34,6 +34,16 @@ async function firebaseRemote(cfg, getTeam) {
       await fs.setDoc(fs.doc(db, 'teams', getTeam(), 'pub', slug), pack(pub, { pin: full.pin, name: pub.name, updatedAt: pub.updatedAt }));
     },
     async list() { const q = await fs.getDocs(fs.collection(db, 'teams', getTeam(), 'pub')); return q.docs.map(d => ({ slug: d.id, ...unpack(d.data()) })); },
+    async putMedia(id, data, by, pin) { await fs.setDoc(fs.doc(db, 'teams', getTeam(), 'media', id), { by, pin, data }); },
+    async getMedia(id) { const s = await fs.getDoc(fs.doc(db, 'teams', getTeam(), 'media', id)); return s.exists() ? s.data().data : null; },
+    // лента и чат: обычные поля (без вложенных массивов), обновления — только реакции и комментарии
+    async add(col, id, doc) { await fs.setDoc(fs.doc(db, 'teams', getTeam(), col, id), doc); },
+    async react(id, slug, emoji) { await fs.updateDoc(fs.doc(db, 'teams', getTeam(), 'feed', id), { ['reactions.' + slug]: emoji || fs.deleteField() }); },
+    async comment(id, c) { await fs.updateDoc(fs.doc(db, 'teams', getTeam(), 'feed', id), { comments: fs.arrayUnion(c) }); },
+    sub(col, n, cb, onErr) {
+      const q = fs.query(fs.collection(db, 'teams', getTeam(), col), fs.orderBy('at', 'desc'), fs.limit(n));
+      return fs.onSnapshot(q, snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), e => onErr && onErr(e));
+    },
   };
 }
 // Демо-режим (?demo): общая «база» внутри этого браузера — чтобы посмотреть вкладку друзей без Firebase.
@@ -46,11 +56,21 @@ function demoRemote() {
     async get(slug) { return db().users[slug] || null; },
     async put(slug, full, pub) { const d = db(); d.users[slug] = full; d.pub[slug] = pub; save(d); },
     async list() { const d = db(); return Object.entries(d.pub).map(([slug, v]) => ({ slug, ...v })); },
+    async putMedia(id, data) { const d = db(); d.media = d.media || {}; d.media[id] = data; save(d); },
+    async getMedia(id) { return db().media?.[id] || null; },
+    async add(col, id, doc) { const d = db(); d[col] = d[col] || {}; d[col][id] = doc; save(d); },
+    async react(id, slug, emoji) { const d = db(); const f = d.feed[id]; f.reactions = f.reactions || {}; if (emoji) f.reactions[slug] = emoji; else delete f.reactions[slug]; save(d); },
+    async comment(id, c) { const d = db(); const f = d.feed[id]; (f.comments = f.comments || []).push(c); save(d); },
+    sub(col, n, cb) {
+      let last = '';
+      const run = () => { const items = Object.entries(db()[col] || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.at - a.at).slice(0, n); const k = JSON.stringify(items); if (k !== last) { last = k; cb(items); } };
+      run(); const h = setInterval(run, 1500); return () => clearInterval(h);
+    },
   };
 }
 
 export const store = {
-  remote: null, remoteError: null, me: null, user: null, team: '', _t: null, onSync: null,
+  remote: null, remoteError: null, me: null, user: null, team: '', _t: null, onSync: null, extraPub: null,
 
   async init() {
     const cfg = window.FIREBASE_CONFIG;
@@ -101,7 +121,9 @@ export const store = {
     return { created: !u.profile, user: u };
   },
 
-  logout() { const ls = readLS(); delete ls.me; writeLS(ls); this.me = null; this.user = null; },
+  async logout() { await this.flush(); const ls = readLS(); delete ls.me; writeLS(ls); this.me = null; this.user = null; },
+  // отправить отложенные изменения прямо сейчас (выход, сворачивание приложения)
+  async flush() { if (this._pending) { clearTimeout(this._t); await this._pending(); } },
 
   _saveLocal() { const ls = readLS(); ls.users = ls.users || {}; ls.users[this.me] = this.user; ls.me = this.me; if (this.team) ls.team = this.team; writeLS(ls); },
 
@@ -115,7 +137,8 @@ export const store = {
       try { await this.remote.put(this.me, this.user, this.publicView()); this.onSync && this.onSync(true); }
       catch (e) { console.warn('push', e); this.onSync && this.onSync(false); }
     };
-    if (now) push(); else this._t = setTimeout(push, 1200);
+    this._pending = async () => { this._pending = null; await push(); };
+    if (now) this._pending(); else this._t = setTimeout(() => this._pending && this._pending(), 1200);
   },
 
   /* то, что видят друзья */
@@ -130,8 +153,18 @@ export const store = {
     }
     const recent = (u.logs || []).filter(l => l.st !== 'skip').slice(-60);
     const dates = [...new Set((u.logs || []).filter(l => l.st !== 'skip').map(l => l.d))];
-    return { name: u.name, updatedAt: u.updatedAt, records: recs, recent, workouts: dates.length, lastAt: dates[dates.length - 1] || null, goal: u.profile?.goal || null };
+    const custom = {};
+    for (const [id, c] of Object.entries(u.custom || {})) custom[id] = { id, name: c.name, g: c.g, eq: c.eq, mech: c.mech, bw: c.bw, by: c.by, deleted: c.deleted || false, photos: (c.photos || []).filter(p => p.startsWith('m:')) };
+    return { name: u.name, updatedAt: u.updatedAt, records: recs, recent, workouts: dates.length, lastAt: dates[dates.length - 1] || null, goal: u.profile?.goal || null, custom, ...(this.extraPub ? this.extraPub() : {}) };
   },
+
+  async putMedia(data) {
+    const id = this.me + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    await this.remote.putMedia(id, data, this.me, this.user.pin); return id;
+  },
+  async getMedia(id) { return this.remote ? this.remote.getMedia(id) : null; },
+  newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); },
+  async post(col, doc) { if (!this.remote) return; const id = this.newId(); await this.remote.add(col, id, { ...doc, by: this.me, name: this.user.name, pin: this.user.pin, at: Date.now() }); return id; },
 
   async friends() {
     if (!this.remote) return null;

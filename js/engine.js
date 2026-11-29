@@ -24,6 +24,19 @@ for (const e of EX) {
 }
 export const ALL = Object.values(exById);
 
+/* ---------- свои упражнения ---------- */
+// def: {id, name, g, eq, mech, bw, photos, pool, by}
+export function registerCustom(defs, mine) {
+  for (const d of Object.values(defs || {})) {
+    if (!d?.id) continue;
+    const e = Object.assign(exById[d.id] || {}, { id: d.id, name: d.name, g: d.g, eq: d.eq || 'ot', mech: d.mech === 'i' ? 'i' : 'c', lvl: 'b', staple: false, flags: '', sec: [], custom: true, by: d.by, bwOnly: !!d.bw, photos: d.photos || [] });
+    exById[d.id] = e;
+    const k = ALL.indexOf(e);
+    if (mine && d.pool !== false && !d.deleted) { if (k < 0) ALL.push(e); }
+    else if (k >= 0) ALL.splice(k, 1);
+  }
+}
+
 /* ---------- даты ---------- */
 export function today() { return ymd(new Date()); }
 export function ymd(d) { const z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`; }
@@ -57,6 +70,7 @@ function pickWeighted(list, wfn, r) {
 // слот: [группа, механика c/i/null]
 const B = (title, slots) => ({ title, slots });
 export const BLOCKS = {
+  custom:     B('Своя тренировка', []),
   push:       B('Грудь + плечи + трицепс', [['chest','c'],['chest','c'],['shoulders','c'],['chest','i'],['shoulders','i'],['triceps','i'],['triceps',null],['shoulders','i']]),
   pull:       B('Спина + бицепс',          [['back','c'],['back','c'],['back',null],['traps',null],['biceps',null],['biceps','i'],['lowerback',null],['forearms',null]]),
   legs:       B('Ноги + пресс',            [['quads','c'],['hams','c'],['quads',null],['hams',null],['quads','i'],['calves',null],['abs',null],['abs',null]]),
@@ -106,18 +120,63 @@ function permutations(arr) {
 export function exercisesPerDay(duration) { return { 45: 5, 60: 6, 75: 7, 90: 8 }[duration] || 6; }
 
 /* ---------- профиль → неделя ---------- */
-export function buildWeek(profile, wk, uid) {
+export const GROUP_ORDER = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'quads', 'hams', 'calves', 'abs', 'traps', 'forearms', 'lowerback'];
+export const GROUP_SHORT = { chest: 'Грудь', back: 'Спина', shoulders: 'Плечи', biceps: 'Бицепс', triceps: 'Трицепс', quads: 'Квадрицепс', hams: 'Ягодицы', calves: 'Икры', abs: 'Пресс', traps: 'Трапеции', forearms: 'Предплечья', lowerback: 'Поясница' };
+const BIG = new Set(['chest', 'back', 'quads', 'hams', 'shoulders']);
+// из выбранных групп собираем слоты: сначала по базовому на каждую группу, потом по кругу
+export function slotsFromGroups(groups, n) {
+  const gs = GROUP_ORDER.filter(g => groups.includes(g)); if (!gs.length) return [];
+  const slots = gs.map(g => [g, BIG.has(g) ? 'c' : null]);
+  const big = gs.filter(g => BIG.has(g)); const cyc = [...big, ...big, ...gs];
+  let i = 0; while (slots.length < n && i < 40) { slots.push([cyc[i % cyc.length], 'i']); i++; }
+  // крупные группы вперёд, мелкие (пресс, икры, предплечья) в конец
+  return slots.slice(0, n).sort((a, b) => (BIG.has(b[0]) ? 1 : 0) - (BIG.has(a[0]) ? 1 : 0));
+}
+export function groupsTitle(groups) { return GROUP_ORDER.filter(g => groups.includes(g)).map(g => GROUP_SHORT[g]).join(' + '); }
+
+/* opts: { plans — сохранённые планы, goals — цели } */
+export function buildWeek(profile, wk, uid, opts = {}) {
   const days = [...profile.days].sort((a, b) => a - b);
   const n = exercisesPerDay(profile.duration);
   const wnum = weekNum(wk);
+  const week = { key: wk, n, plan: {}, ex: {}, repl: {}, res: {}, titles: {} };
+  const mode = profile.planMode || 'auto';
+  const plans = opts.plans || [];
+  // 1) мой план / чередование планов
+  if (mode === 'fixed' || mode === 'alt') {
+    const ids = profile.planIds || [];
+    const pid = mode === 'alt' && ids.length > 1 ? ids[wnum % 2] : ids[0];
+    const pl = plans.find(x => x.id === pid && x.kind === 'week');
+    if (pl) {
+      const keys = Object.keys(pl.days).map(Number).sort((a, b) => a - b);
+      const map = keys.every(k => days.includes(k)) ? keys.map(k => [k, k]) : keys.map((k, i) => [k, days[i]]).filter(x => x[1] != null);
+      for (const [from, to] of map) { week.plan[to] = 'custom'; week.titles[to] = pl.days[from].title; week.ex[to] = pl.days[from].ex.filter(id => exById[id]); }
+      week.title = `${pl.name}`; week.mode = mode;
+      applyGoalPins(week, opts.goals);
+      return week;
+    }
+  }
+  // 2) сам выбираю группы мышц по дням
+  if (mode === 'groups' && profile.dayGroups) {
+    for (const d of days) {
+      const gs = profile.dayGroups[d] || [];
+      if (!gs.length) continue;
+      week.plan[d] = 'custom'; week.titles[d] = groupsTitle(gs);
+      week.ex[d] = pickSlots(profile, slotsFromGroups(gs, n), `${uid}|${wk}|${d}`);
+    }
+    week.title = 'Мои группы мышц'; week.mode = mode;
+    applyGoalPins(week, opts.goals);
+    return week;
+  }
+  // 3) авто
   let blocks, comboTitle;
   if (profile.split === 'full') {
     blocks = days.map((_, i) => FULL_CYCLE[(i + wnum) % 3]);
     comboTitle = 'Всё тело каждую тренировку';
   } else {
     const cnt = Math.min(days.length, 6);
-    const opts = SPLIT_COMBOS[cnt] || SPLIT_COMBOS[3];
-    blocks = [...opts[wnum % opts.length]];
+    const o = SPLIT_COMBOS[cnt] || SPLIT_COMBOS[3];
+    blocks = [...o[wnum % o.length]];
     if (days.length === 7) blocks.push('recovery');
     comboTitle = null;
   }
@@ -125,20 +184,35 @@ export function buildWeek(profile, wk, uid) {
   let best = blocks, bestScore = Infinity;
   const perms = blocks.length <= 7 ? permutations(blocks) : [blocks];
   for (const p of perms) {
-    let s = 0;
+    let sc = 0;
     for (let i = 0; i < days.length; i++) {
       const j = (i + 1) % days.length; if (i === j) continue;
       const gap = (days[j] - days[i] + 7) % 7;
-      if (gap === 1) s += overlap(p[i], p[j], n) * (j === 0 ? 0.5 : 1);
+      if (gap === 1) sc += overlap(p[i], p[j], n) * (j === 0 ? 0.5 : 1);
     }
-    if (s < bestScore) { bestScore = s; best = p; }
+    if (sc < bestScore) { bestScore = sc; best = p; }
   }
-  const week = { key: wk, n, plan: {}, ex: {}, repl: {}, res: {} };
   days.forEach((d, i) => { week.plan[d] = best[i]; });
   for (const d of days) week.ex[d] = pickDay(profile, best[days.indexOf(d)], n, `${uid}|${wk}|${d}`);
   if (!comboTitle) comboTitle = days.map(d => BLOCKS[week.plan[d]].title).join(' · ');
-  week.title = comboTitle;
+  week.title = comboTitle; week.mode = 'auto';
+  applyGoalPins(week, opts.goals);
   return week;
+}
+export function dayTitle(w, d) { return w.titles?.[d] || BLOCKS[w.plan[d]]?.title || 'Тренировка'; }
+export function dayGroups(w, d) { return new Set((w.ex[d] || []).slice(0, 4).map(id => exById[id]?.g).filter(g => g && !['abs', 'calves', 'forearms'].includes(g))); }
+
+/* Цели «поднять X кг»: упражнение цели обязательно попадает в неделю */
+export function applyGoalPins(week, goals) {
+  for (const g of (goals || []).filter(x => x.type === 'lift' && !x.doneAt && exById[x.ex])) {
+    const id = g.ex; const e = exById[id];
+    const days = Object.keys(week.ex).map(Number).sort((a, b) => a - b);
+    if (!days.length || days.some(d => week.ex[d].includes(id))) continue;
+    let target = days.find(d => week.ex[d].some(x => exById[x]?.g === e.g));
+    if (target != null) { const k = week.ex[target].findIndex(x => exById[x]?.g === e.g); week.ex[target][k] = id; }
+    else { target = days[0]; week.ex[target].unshift(id); }
+    week.pins = week.pins || {}; (week.pins[target] = week.pins[target] || []).push(id);
+  }
 }
 
 /* ---------- подбор упражнений ---------- */
@@ -164,10 +238,18 @@ function eqWeight(e) {
   if (e.eq === 'bw') return { abs: 1.5, back: 1.2, triceps: 0.8, chest: 0.5 }[e.g] ?? 0.25;
   return EQ_WEIGHT[e.eq] || 1;
 }
-export function pickDay(profile, block, n, seed) {
+export function pickDay(profile, block, n, seed) { return pickSlots(profile, BLOCKS[block].slots.slice(0, n), seed); }
+export function pickSlots(profile, slots, seed) {
   const r = rng(seed); const used = new Set(); const out = [];
-  for (const [g, m] of BLOCKS[block].slots.slice(0, n)) { const id = slotPick(profile, g, m, used, r); if (id) { used.add(id); out.push(id); } }
+  for (const [g, m] of slots) { const id = slotPick(profile, g, m, used, r); if (id) { used.add(id); out.push(id); } }
   return out;
+}
+/* поиск по названию для «Добавить упражнение» */
+export function searchExercises(q, group, extra = []) {
+  const t = q.trim().toLowerCase().replace(/ё/g, 'е');
+  const pool = [...new Set([...extra.map(id => exById[id]).filter(Boolean), ...ALL])];
+  return pool.filter(e => (!group || e.g === group) && (!t || e.name.toLowerCase().replace(/ё/g, 'е').includes(t)))
+    .sort((a, b) => (b.custom ? 2 : 0) + (b.staple ? 1 : 0) - (a.custom ? 2 : 0) - (a.staple ? 1 : 0)).slice(0, 60);
 }
 
 /* Замена: сначала новые подходящие, потом вообще любые на эту группу,
@@ -198,24 +280,32 @@ export function replaceExercise(profile, week, day, slot) {
 }
 
 /* ---------- подходы, повторы, веса ---------- */
-export function isBodyweight(e) { return e.eq === 'bw' || (e.eq === 'ot' && !/Trap_Bar|Plate|Weighted_Bench|Svend/.test(e.id)); }
-export function isTimed(e) { return e.flags.includes('t'); }
-export function prescription(profile, e, exState) {
+export function isBodyweight(e) { return e.eq === 'bw' || (e.eq === 'ot' && !/Trap_Bar|Plate|Weighted_Bench|Svend/.test(e.id)) || !!e.bwOnly; }
+export function isTimed(e) { return (e.flags || '').includes('t'); }
+export function ageOf(p) {
+  if (p.birth) { const b = new Date(p.birth + 'T12:00'), n = new Date(); let a = n.getFullYear() - b.getFullYear(); if (n.getMonth() < b.getMonth() || (n.getMonth() === b.getMonth() && n.getDate() < b.getDate())) a--; return a; }
+  return p.age || 25;
+}
+export function isBirthday(p) { if (!p.birth) return false; const n = new Date(); return p.birth.slice(5) === ymd(n).slice(5); }
+
+/* Двойная прогрессия: в диапазоне повторов (например 8–10) сначала добираем повторы,
+   дошли до верха — прибавляем вес и снова начинаем с низа диапазона. */
+export function prescription(profile, e, st) {
   const G = GOALS[profile.goal] || GOALS.keep;
   let [sets, lo, hi] = e.mech === 'c' && e.g !== 'abs' && e.g !== 'calves' ? G.c : G.i;
   if (e.g === 'abs' || e.g === 'calves' || e.g === 'forearms') { lo = Math.max(lo, 12); hi = Math.max(hi, 20); sets = Math.min(sets, 3); }
-  if (isTimed(e)) return { sets: 3, time: true, lo: 30, hi: 60, target: Math.min(90, 30 + (exState?.bonus || 0) * 5), rest: 45 };
+  if (isTimed(e)) return { sets: 3, time: true, lo: 30, hi: 60, target: Math.min(90, 30 + (st?.bonus || 0) * 5), rest: 45 };
   if (isBodyweight(e)) {
-    const b = exState?.bonus || 0;
-    const lv = profile.level || 'b';
-    const base = (e.g === 'abs' || e.g === 'calves') ? 15 : (e.g === 'back' || e.g === 'lats') ? { b: 5, i: 8, e: 12 }[lv] : { b: 8, i: 12, e: 15 }[lv];
-    const t = Math.max(5, Math.min(30, Math.round(Math.min(hi, base) + b)));
+    const b = st?.bonus || 0; const lv = profile.level || 'b';
+    const base = (e.g === 'abs' || e.g === 'calves') ? 15 : (e.g === 'back') ? { b: 5, i: 8, e: 12 }[lv] : { b: 8, i: 12, e: 15 }[lv];
+    const t = Math.max(3, Math.min(30, Math.round(Math.min(hi, base) + b)));
     return { sets, lo: t, hi: t, target: t, bw: true, rest: G.rest };
   }
-  return { sets, lo, hi, target: Math.round((lo + hi) / 2), rest: G.rest };
+  const target = Math.max(lo, Math.min(hi, st?.reps || lo));
+  return { sets, lo, hi, target, rest: G.rest, dp: lo !== hi };
 }
 const RATIO = {
-  bb: { c: { quads: 1.0, hams: 1.0, lowerback: 1.0, chest: 0.75, back: 0.65, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.0, biceps: 0.35, abs: 0.3, forearms: 0.3 }, i: { biceps: 0.33, triceps: 0.3, shoulders: 0.22, chest: 0.3, forearms: 0.3, calves: 1.0, traps: 1.0, abs: 0.3, back: 0.4, hams: 0.6, quads: 0.6, lowerback: 0.6 } },
+  bb: { c: { quads: 1.0, hams: 0.9, lowerback: 1.2, chest: 0.75, back: 0.65, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.0, biceps: 0.35, abs: 0.3, forearms: 0.3 }, i: { biceps: 0.33, triceps: 0.3, shoulders: 0.22, chest: 0.3, forearms: 0.3, calves: 1.0, traps: 1.0, abs: 0.3, back: 0.4, hams: 0.6, quads: 0.6, lowerback: 0.6 } },
   db: { c: { chest: 0.3, shoulders: 0.2, back: 0.3, quads: 0.25, hams: 0.3, triceps: 0.25, traps: 0.4, biceps: 0.15, calves: 0.3, abs: 0.15, lowerback: 0.3, forearms: 0.12 }, i: { biceps: 0.14, triceps: 0.12, shoulders: 0.08, chest: 0.13, traps: 0.4, calves: 0.3, forearms: 0.12, abs: 0.15, back: 0.2, hams: 0.2, quads: 0.2 } },
   mc: { c: { quads: 1.5, hams: 0.8, chest: 0.7, back: 0.7, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.6, biceps: 0.35, abs: 0.4, lowerback: 0.8 }, i: { quads: 0.5, hams: 0.4, chest: 0.45, shoulders: 0.3, biceps: 0.3, triceps: 0.35, calves: 1.2, abs: 0.4, traps: 1.0, back: 0.5 } },
   cb: { c: { back: 0.6, chest: 0.4, shoulders: 0.3, triceps: 0.35, biceps: 0.3, quads: 0.6, hams: 0.4, abs: 0.4, traps: 0.6 }, i: { triceps: 0.3, biceps: 0.25, shoulders: 0.08, chest: 0.15, back: 0.4, abs: 0.4, forearms: 0.2, traps: 0.5, hams: 0.15, quads: 0.15 } },
@@ -223,65 +313,146 @@ const RATIO = {
   kb: { c: {}, i: {} },
   ot: { c: {}, i: {} },
 };
-export function strengthBase(p) {
-  const lvl = { b: 1.0, i: 1.35, e: 1.7 }[p.level || 'b'];
-  const sex = p.sex === 'f' ? 0.6 : 1.0;
-  const age = p.age < 16 ? 0.7 : p.age > 55 ? 0.8 : p.age > 40 ? 0.9 : 1.0;
-  return (p.weight || 70) * lvl * sex * age;
+const LOWER = new Set(['quads', 'hams', 'calves', 'lowerback']);
+// у девушек ноги относительно рук сильнее, чем у парней
+function sexK(p, g) { if (p.sex !== 'f') return 1; return LOWER.has(g) ? 0.72 : g === 'abs' ? 0.65 : 0.55; }
+export function strengthBase(p, g, level = p.level) {
+  const lvl = { b: 1.0, i: 1.35, e: 1.7 }[level || 'b'];
+  const a = ageOf(p); const age = a < 16 ? 0.7 : a > 55 ? 0.8 : a > 40 ? 0.9 : 1.0;
+  return (p.weight || 70) * lvl * sexK(p, g) * age;
 }
-export function estimate1RM(p, e) {
-  if (/Trap_Bar/.test(e.id)) return strengthBase(p) * 1.1;
-  if (/Plate/.test(e.id)) return strengthBase(p) * 0.12;
+export function estimate1RM(p, e, level) {
+  const base = strengthBase(p, e.g, level);
+  if (/Sumo_Deadlift|Trap_Bar/.test(e.id)) return base * 1.15;
+  if (/Plate/.test(e.id)) return base * 0.12;
   const isoLike = /Fl(y|ye|yes)|Raise|Curl|Extension|Kickback|Crossover|Pullover|Lateral|Butterfly/.test(e.id);
   const mech = isoLike ? 'i' : e.mech;
   const eq = /Smith/.test(e.id) ? 'bb' : e.eq;
   const t = RATIO[eq] || RATIO.ot; let r = (t[mech] || t.c)[e.g];
   if (/Smith/.test(e.id) && r) r *= 0.9;
+  if (/Stiff|Romanian/.test(e.id) && r) r *= 0.85;
   const dflt = { kb: mech === 'c' ? 0.25 : 0.15, ot: 0.3 }[e.eq] ?? (mech === 'c' ? 0.35 : 0.2);
-  return strengthBase(p) * (r ?? dflt);
+  return base * (r ?? dflt);
 }
+const KB = [4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48];
 export function roundW(w, eq) {
-  if (eq === 'kb') { const k = [4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48]; return k.reduce((a, b) => Math.abs(b - w) < Math.abs(a - w) ? b : a); }
+  if (eq === 'kb') return KB.reduce((a, b) => Math.abs(b - w) < Math.abs(a - w) ? b : a);
   if (eq === 'db') { if (w <= 10) return Math.max(1, Math.round(w)); return Math.round(w / 2) * 2; }
   if (eq === 'bb') return Math.max(20, Math.round(w / 2.5) * 2.5);
   if (eq === 'ez') return Math.max(10, Math.round(w / 2.5) * 2.5);
   return Math.max(2.5, Math.round(w / 2.5) * 2.5);
 }
-export function epley(w, r) { return w * (1 + r / 30); }
-export function suggestWeight(p, e, exState, reps) {
-  if (isBodyweight(e) || isTimed(e)) return 0;
-  if (exState?.e1rm) return roundW(exState.e1rm / (1 + reps / 30), e.eq);
-  return roundW(estimate1RM(p, e) / (1 + reps / 30) * 0.85, e.eq);
+export function stepUp(w, eq) {
+  if (eq === 'kb') return KB.find(k => k > w) || w + 4;
+  if (eq === 'db') return w < 10 ? w + 1 : w + 2;
+  if (eq === 'mc' || eq === 'cb') return w < 50 ? w + 2.5 : w + 5;
+  return w + 2.5;
 }
-export function isCalibrated(exState) { return (exState?.n || 0) >= 2; }
+export function epley(w, r) { return w * (1 + r / 30); }
 
-/* после записи результата пересчитываем силу на упражнении */
-export function applyResult(exState, e, sets, status, feel, rx) {
-  const s = { ...(exState || { n: 0, bonus: 0 }) };
+/* Сила из похожих упражнений: насколько ты сильнее/слабее «нормы» в этой группе мышц */
+export function groupFactor(p, g, exs) {
+  const rs = [];
+  for (const [id, st] of Object.entries(exs || {})) {
+    const e = exById[id]; if (!e || e.g !== g || isBodyweight(e) || !(st?.n >= 1) || !st.e1rm) continue;
+    rs.push(st.e1rm / estimate1RM(p, e));
+  }
+  if (!rs.length) return null;
+  rs.sort((a, b) => a - b); const m = rs[Math.floor(rs.length / 2)];
+  return Math.max(0.5, Math.min(2, m));
+}
+/* ctx: { exs — все состояния упражнений, brk — множитель после перерыва } */
+export function suggestWeight(p, e, st, reps, ctx = {}) {
+  if (isBodyweight(e) || isTimed(e)) return 0;
+  let w;
+  if (st?.w) w = st.w;
+  else if (st?.e1rm) w = roundW(st.e1rm / (1 + reps / 30), e.eq);
+  else {
+    const f = groupFactor(p, e.g, ctx.exs);
+    w = roundW(estimate1RM(p, e) * (f ? f * 0.9 : 0.85) / (1 + reps / 30), e.eq);
+  }
+  if (ctx.brk && ctx.brk < 1) w = roundW(w * ctx.brk, e.eq);
+  return w;
+}
+export function isCalibrated(st) { return (st?.n || 0) >= 2; }
+
+/* После тренировки: решаем, что будет в следующий раз.
+   Возвращает новое состояние; поле note — что изменилось (для подсказки). */
+export function applyResult(prev, e, sets, status, feel, rx) {
+  const s = { ...(prev || { n: 0, bonus: 0 }) }; delete s.note;
   if (status === 'skip') return s;
+  const first = !(s.n > 0);
   s.n = (s.n || 0) + 1;
-  const bw = isBodyweight(e) || isTimed(e);
-  if (bw) {
-    const allHit = status === 'done';
-    if (allHit) s.bonus = Math.min(12, (s.bonus || 0) + ({ easy: 2, ok: 1, hard: 0 }[feel] ?? 1));
+  if (isBodyweight(e) || isTimed(e)) {
+    if (status === 'done') s.bonus = Math.min(12, (s.bonus || 0) + ({ easy: 2, ok: 1, hard: 0 }[feel] ?? 1));
     else s.bonus = Math.max(-4, (s.bonus || 0) - 1);
     return s;
   }
-  const vals = sets.filter(x => x.w > 0 && x.r > 0).map(x => epley(x.w, x.r));
-  if (!vals.length) return s;
-  // всё сделал — берём лучший подход; не всё — среднее по подходам, чтобы вес честно снизился
-  const best = status === 'done' ? Math.max(...vals) : vals.reduce((a, b) => a + b, 0) / vals.length;
-  const prev = s.e1rm || 0;
-  if (status === 'done') {
-    const bump = { easy: 1.05, ok: 1.025, hard: 1.0 }[feel] ?? 1.02;
-    s.e1rm = prev ? Math.max(prev, best) * bump : best * (feel === 'easy' ? 1.05 : 1);
+  const ws = sets.filter(x => x.w > 0 && x.r > 0); if (!ws.length) return s;
+  const vals = ws.map(x => epley(x.w, x.r));
+  const usedW = Math.max(...ws.map(x => x.w));
+  const main = ws.filter(x => x.w >= usedW * 0.95);
+  const minR = Math.min(...main.map(x => x.r));
+  const avgR = Math.round(main.reduce((a, x) => a + x.r, 0) / main.length);
+  s.e1rm = Math.round((status === 'done' ? Math.max(...vals) : vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+  s.best = Math.max(s.best || 0, Math.round(Math.max(...vals) * 10) / 10);
+  const { lo, hi } = rx; const target = rx.target;
+  s.w = usedW;
+  const hit = status === 'done' && minR >= target;
+  if (hit) {
+    s.fails = 0;
+    let reps = Math.max(target, minR) + ({ easy: 2, ok: 1, hard: 0 }[feel] ?? 1);
+    if (feel === 'easy' && first && minR >= hi) { s.w = stepUp(stepUp(usedW, e.eq), e.eq); reps = lo; s.note = 'up'; }
+    else if (reps > hi) { s.w = stepUp(usedW, e.eq); reps = lo; s.note = 'up'; }
+    s.reps = reps;
   } else {
-    s.e1rm = prev ? Math.min(prev, Math.max(best, prev * 0.95)) : best * (feel === 'hard' ? 0.95 : 1);
+    // не дотянул до цели
+    if (first || minR < lo - 2) {
+      // сильно мимо — сразу подбираем вес под реальную силу
+      s.w = roundW(s.e1rm / (1 + lo / 30), e.eq); s.reps = lo; s.fails = 0; s.note = s.w < usedW ? 'down' : null;
+    } else {
+      s.fails = (s.fails || 0) + 1;
+      s.reps = Math.max(lo, Math.min(target, avgR));
+      if (s.fails >= 3) { s.w = roundW(usedW * 0.9, e.eq); s.reps = lo; s.fails = 0; s.note = 'deload'; }
+    }
   }
-  s.e1rm = Math.round(s.e1rm * 10) / 10;
   return s;
 }
 
+/* ---------- разминка ---------- */
+const WARM_UPPER = [['Arm_Circles', 'Круги руками', '20 раз'], ['Shoulder_Circles', 'Круги плечами', '15 раз'], ['Cat_Stretch', 'Кошка', '8 раз'], ['Inchworm', 'Гусеница', '5 раз']];
+const WARM_LOWER = [['Standing_Hip_Circles', 'Круги тазом', '10 в каждую сторону'], ['Knee_Circles', 'Круги коленями', '10 раз'], ['Worlds_Greatest_Stretch', 'Лучшая растяжка в мире', '4 на ногу'], ['Bodyweight_Squat', 'Приседания без веса', '15 раз']];
+export function warmup(profile, exIds, getState, ctx) {
+  const gs = new Set(exIds.map(id => exById[id]?.g));
+  const lower = ['quads', 'hams', 'calves', 'lowerback'].some(g => gs.has(g));
+  const upper = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'traps'].some(g => gs.has(g));
+  let moves = [];
+  if (upper) moves = moves.concat(WARM_UPPER);
+  if (lower) moves = moves.concat(WARM_LOWER);
+  if (!moves.length) moves = WARM_UPPER.slice(0, 2).concat(WARM_LOWER.slice(0, 2));
+  if (upper && lower) moves = [WARM_UPPER[0], WARM_UPPER[1], WARM_UPPER[3], WARM_LOWER[0], WARM_LOWER[2], WARM_LOWER[3]];
+  // разминочные подходы перед первым упражнением с весом
+  let sets = null, first = null;
+  for (const id of exIds) {
+    const e = exById[id]; if (!e || isBodyweight(e) || isTimed(e)) continue;
+    const st = getState(id); const rx = prescription(profile, e, st); const w = suggestWeight(profile, e, st, rx.target, ctx);
+    if (w < 10) break;
+    first = e;
+    const pts = profile.goal === 'strength' ? [[0.4, 10], [0.6, 5], [0.8, 3], [0.9, 1]] : w >= 40 ? [[0.4, 10], [0.6, 6], [0.8, 3]] : [[0.5, 10], [0.75, 5]];
+    sets = pts.map(([k, r]) => ({ w: roundW(Math.max(k * w, e.eq === 'bb' ? 20 : 0), e.eq), r, pct: Math.round(k * 100) }));
+    sets = sets.filter((x, i) => i === 0 || x.w > sets[i - 1].w);
+    break;
+  }
+  return { cardio: 'Дорожка, велосипед или эллипс — 5 минут в лёгком темпе', moves, sets, first };
+}
+
+/* номер недели с момента регистрации: «Неделя 1», «Неделя 2»… */
+export function userWeekNo(createdAt, wk) {
+  const start = mondayOf(new Date(createdAt || Date.now()));
+  const cur = dateOfDay(wk, 0);
+  return Math.max(1, Math.round((cur - start) / (7 * 86400000)) + 1);
+}
+
 export function fmtW(w) { return (Math.round(w * 10) / 10).toString().replace('.', ','); }
-export function repsText(rx) { if (rx.time) return `${rx.target} сек`; return rx.lo === rx.hi ? `${rx.lo}` : `${rx.lo}–${rx.hi}`; }
+export function repsText(rx) { if (rx.time) return `${rx.target} сек`; if (rx.dp) return String(rx.target); return rx.lo === rx.hi ? `${rx.lo}` : `${rx.lo}–${rx.hi}`; }
 export function workoutMinutes(n, rest) { return Math.round(n * (3.5 * (rest + 45) / 60) + 8); }
