@@ -14,9 +14,12 @@ export const ZONE_NAME = {
 
 export function bodySvg(side, st) {
   const polys = (list, cls) => list.map(p => `<polygon points="${p}"/>`).join('');
-  const zones = ZONES.filter(z => z.side === side).map(z => {
+  const list = ZONES.filter(z => z.side === side);
+  const zones = list.map(z => {
     const k = st[z.z]?.k || 'never';
     return `<polygon class="mz mz-${k}" data-mz="${z.z}" points="${z.p}"/>`;
   }).join('');
-  return `<svg viewBox="0 0 100 220" class="body" aria-hidden="true"><g class="body-base">${polys(BASE[side])}</g>${zones}</svg>`;
+  // тёмные промежутки между мышцами — чтобы на телефоне границы групп читались
+  const gaps = list.map(z => `<polygon points="${z.p}"/>`).join('');
+  return `<svg viewBox="0 0 100 220" class="body" aria-hidden="true"><g class="body-base">${polys(BASE[side])}</g>${zones}<g class="body-gap">${gaps}</g></svg>`;
 }

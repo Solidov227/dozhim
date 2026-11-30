@@ -194,16 +194,24 @@ export function exercisesPerDay(duration, profile = {}) { return planFit({ ...pr
 export const GROUP_ORDER = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'quads', 'hams', 'calves', 'abs', 'traps', 'forearms', 'lowerback'];
 export const GROUP_SHORT = { chest: 'Грудь', back: 'Спина', shoulders: 'Плечи', biceps: 'Бицепс', triceps: 'Трицепс', quads: 'Квадрицепс', hams: 'Ягодицы', calves: 'Икры', abs: 'Пресс', traps: 'Трапеции', forearms: 'Предплечья', lowerback: 'Поясница' };
 const BIG = new Set(['chest', 'back', 'quads', 'hams', 'shoulders']);
+// «Спина» — это ещё трапеции и поясница: считаем их одной семьёй, чтобы за день не выходило 5 упражнений на спину.
+const FAMILY = { back: 'back', traps: 'back', lowerback: 'back', chest: 'chest', shoulders: 'shoulders', quads: 'legs', hams: 'legs', calves: 'legs', glute: 'legs', biceps: 'arms', triceps: 'arms', forearms: 'arms', abs: 'abs' };
+const FAMILY_CAP = { back: 3, chest: 3, shoulders: 3, legs: 4, arms: 4, abs: 3 };
+const famOf = g => FAMILY[g] || g;
+const famCap = g => FAMILY_CAP[famOf(g)] || 3;
 // из выбранных групп собираем слоты: сначала по базовому на каждую группу, потом по кругу.
 // Не больше 3 упражнений на одну группу за тренировку — 5 жимов на грудь за день это перебор.
 export function slotsFromGroups(groups, n) {
   const gs = GROUP_ORDER.filter(g => groups.includes(g)); if (!gs.length) return [];
-  const CAP = 3; const slots = []; const cnt = {};
-  const add = (g, m) => { if (slots.length >= n || (cnt[g] || 0) >= CAP) return false; slots.push([g, m]); cnt[g] = (cnt[g] || 0) + 1; return true; };
+  const slots = []; const cnt = {};
+  const add = (g, m) => { if (slots.length >= n) return false; const f = famOf(g);
+    if ((cnt[f] || 0) >= famCap(g)) return false;
+    if ((cnt['g:' + g] || 0) >= 3) return false;
+    slots.push([g, m]); cnt[f] = (cnt[f] || 0) + 1; cnt['g:' + g] = (cnt['g:' + g] || 0) + 1; return true; };
   for (const g of gs) add(g, BIG.has(g) ? 'c' : null);
   const cyc = [...gs, ...gs.flatMap(g => RELATED[g] || []), ...gs, 'abs', 'calves', 'forearms'];
   let i = 0; while (slots.length < n && i < 80) { add(cyc[i % cyc.length], 'i'); i++; }
-  for (const g of ['abs', 'calves', 'forearms']) add(g, null);
+  for (const g of ['abs', 'calves', 'forearms', 'biceps', 'triceps']) add(g, null);
   // крупные группы вперёд, мелкие (пресс, икры, предплечья) в конец
   return slots.slice(0, n).sort((a, b) => (BIG.has(b[0]) ? 1 : 0) - (BIG.has(a[0]) ? 1 : 0));
 }
@@ -351,8 +359,14 @@ function eqWeight(e) {
 export function pickDay(profile, block, n, seed, cyc) {
   const bg = bannedGroups(profile);
   let base = BLOCKS[block].slots.filter(x => !bg.has(x[0])); if (!base.length) base = BLOCKS[block].slots;
-  const slots = base.slice(0, n);
-  for (let i = 0; slots.length < n && i < 20; i++) slots.push([base[i % base.length][0], 'i']);
+  const slots = []; const cnt = {};
+  const add = ([g, m]) => { if (slots.length >= n) return false; const f = famOf(g);
+    if ((cnt[f] || 0) >= famCap(g)) return false;
+    if ((cnt['g:' + g] || 0) >= 3) return false;
+    slots.push([g, m]); cnt[f] = (cnt[f] || 0) + 1; cnt['g:' + g] = (cnt['g:' + g] || 0) + 1; return true; };
+  for (const s of base) if (slots.length < n) add(s);
+  let i = 0; while (slots.length < n && i < 60) { add([base[i % base.length][0], 'i']); i++; }
+  for (const g of ['abs', 'calves', 'forearms', 'biceps', 'triceps']) { if (slots.length >= n) break; add([g, null]); }
   return pickSlots(profile, slots, seed, cyc);
 }
 /* cyc — ключ цикла: тогда «первое базовое на грудь», «второе на грудь» и т.д. одинаковы во всех днях цикла */
