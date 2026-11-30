@@ -3,10 +3,23 @@ import { PHRASES } from './phrases.js';
 import { HOME } from './home.js';
 import * as E from './engine.js';
 import * as S from './strength.js';
+import * as BD from './body.js';
 import { TIPS, GROUP_TIPS } from './tips.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
+// свайп по графику истории листает период
+let histSwipe = null;
+app.addEventListener('touchstart', ev => {
+  const c = ev.target.closest('.hist-chart'); if (!c) return;
+  const t = ev.touches[0]; histSwipe = { x: t.clientX, y: t.clientY };
+}, { passive: true });
+app.addEventListener('touchend', ev => {
+  if (!histSwipe) return;
+  const t = ev.changedTouches[0]; const dx = t.clientX - histSwipe.x, dy = t.clientY - histSwipe.y; histSwipe = null;
+  if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.4 || !ui.sub?.ex) return;
+  const h = histState(ui.sub.ex); h.off += dx < 0 ? 1 : -1; h.sel = null; renderMain();
+}, { passive: true });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const IMG_REMOTE = 'https://raw.githubusercontent.com/yuhonas/free-exercise-db/main/exercises/';
 const img = (id, k = 0, cls = '') => {
@@ -543,6 +556,48 @@ function undoResult(slot) {
 }
 function delPost(id) { if (!store.remote?.del) return; store.remote.del('feed', id).catch(e => console.warn('del', e)); if (ui.feed) { ui.feed = ui.feed.filter(x => x.id !== id); } }
 
+/* ---------- «Уходишь из зала?» ----------
+   Когда все упражнения дня отмечены, один раз спрашиваем, закончил ли человек.
+   «Ещё нет» — напомним через 10 минут (при следующем заходе или возврате в приложение). */
+const LEAVE_RETRY = 10 * 60e3;
+function leaveKey() { const w = ensureWeek(); return w.key + '|' + ui.day; }
+function maybeAskLeave() {
+  if (!U?.profile || ui.tab !== 'week') return;
+  const w = ensureWeek(); const d = ui.day;
+  if (!dayDone(w, d)) return;
+  const key = leaveKey(); U.gym = U.gym || {}; const st = U.gym[key] || {};
+  if (st.left) return;
+  if (st.at && Date.now() - st.at < LEAVE_RETRY) return;
+  if ($('.leave-ask')) return;
+  setTimeout(() => openLeaveAsk(), 700);
+}
+function openLeaveAsk() {
+  if ($('.leave-ask') || !U?.profile) return;
+  const w = ensureWeek(); const d = ui.day;
+  if (!dayDone(w, d)) return;
+  const key = leaveKey(); if (U.gym?.[key]?.left) return;
+  // отметили «спросили» сразу: если закроют крестиком, вернёмся к вопросу через 10 минут
+  U.gym = U.gym || {}; U.gym[key] = { ...(U.gym[key] || {}), at: Date.now() }; save();
+  const n = (w.ex[d] || []).length;
+  const el = openSheet(`<h2 class="sheet-title">Тренировка закрыта</h2>
+    <p class="muted">Все ${n} ${plural(n, 'упражнение', 'упражнения', 'упражнений')} отмечены. Уходишь из зала?</p>
+    <button class="btn primary big" data-leftgym>Да, ухожу</button>
+    <button class="btn ghost" data-staygym>Ещё нет</button>
+    <p class="hint">Если останешься — напомню через 10 минут.</p>`, 'tall');
+  el.classList.add('leave-ask');
+  el.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-leftgym],[data-staygym]'); if (!b) return;
+    U.gym = U.gym || {};
+    if (b.dataset.leftgym !== undefined) {
+      U.gym[key] = { ...(U.gym[key] || {}), left: Date.now() };
+      save(); closeSheet(); toast('Хорошей дороги 💪');
+    } else {
+      U.gym[key] = { ...(U.gym[key] || {}), at: Date.now() };
+      save(); closeSheet(); toast('Ок, напомню через 10 минут.');
+    }
+  });
+}
+
 function openWeightSheet() {
   const el = openSheet(`<h2 class="sheet-title">Вес тела</h2><p class="muted small">Последний раз: ${E.fmtW(U.profile.weight || 0)} кг${U.body?.length ? ', ' + fmtDate(U.body[U.body.length - 1].d) : ''}.</p>
     <label class="field"><span>Сегодня, кг</span><input id="wIn" inputmode="decimal" value="${E.fmtW(U.profile.weight || '')}"></label>
@@ -813,16 +868,82 @@ function relDay(d) {
 }
 function fmtDate(d) { const dt = new Date(d + 'T12:00'); return dt.toLocaleDateString('ru', { day: 'numeric', month: 'short' }).replace('.', ''); }
 function renderExHistory(id) {
-  const e = E.exById[id]; const ls = U.logs.filter(l => l.ex === id);
-  const pts = ls.filter(l => l.st !== 'skip').map(l => ({ x: l.d, y: bestW(l) || bestR(l) }));
-  const isW = ls.some(l => bestW(l) > 0);
-  return `<header class="top"><button class="icon-btn" data-back>${ic('back')}</button><div class="grow"><h1 class="h-sub">${esc(e?.name || id)}</h1><p class="muted small">${E.GROUPS[e?.g] || ''}</p></div></header>
-    <section class="panel">${img(id, 0, 'hist-img')}
-    <h2 class="h2">${isW ? 'Лучший вес по датам' : 'Повторы по датам'}</h2>
-    ${pts.length > 1 ? lineChart(pts) : '<p class="muted small">Нужно минимум два раза, чтобы увидеть график.</p>'}</section>
-    <section class="panel"><table class="tbl"><thead><tr><th>Дата</th><th>Подходы</th><th>Как было</th></tr></thead><tbody>
-    ${ls.slice().reverse().map(l => `<tr class="${l.st}"><td>${fmtDate(l.d)}</td><td>${l.st === 'skip' ? 'пропуск' : l.s.map(([w, r]) => w ? `${E.fmtW(w)}×${r}` : r).join(', ')}</td><td>${{ easy: 'легко', ok: 'норм', hard: 'тяжело' }[l.f] || '—'}${l.st === 'part' ? ', не всё' : ''}</td></tr>`).join('')}
-    </tbody></table></section>`;
+  const e = E.exById[id];
+  const h = histState(id);
+  const { start, end, label } = histRange(h.mode, h.off);
+  const pts = histPoints(id, h.mode, start, end);
+  const sel = h.sel != null ? pts[h.sel] : null;
+  const logs = U.logs.filter(l => l.ex === id && l.d >= E.ymd(start) && l.d < E.ymd(end));
+  const isW = U.logs.some(l => l.ex === id && l.st !== 'skip' && bestW(l) > 0);
+  const seg = [['week', 'Неделя'], ['month', 'Месяц'], ['year', 'Год']].map(([k, t]) => `<button data-hm="${k}" class="${h.mode === k ? 'on' : ''}">${t}</button>`).join('');
+  return `<header class="top"><button class="icon-btn" data-back>${ic('back')}</button><div class="grow"><h1 class="h-sub">${esc(e?.name || id)}</h1><p class="muted small">${E.GROUPS[e?.g] || ''}${E.zoneOf(e) ? ' · ' + esc(E.zoneOf(e).t) : ''}</p></div></header>
+    <section class="panel">
+      <div class="seg three hist-seg">${seg}</div>
+      <div class="hist-nav"><button class="icon-btn" data-hp="-1" aria-label="Раньше">‹</button><b>${label}</b><button class="icon-btn" data-hp="1" aria-label="Позже">›</button></div>
+      <div class="hist-chart">${pts.length ? histChart(pts, h.sel, isW) : '<p class="muted small">В этом периоде нет тренировок этого упражнения.</p>'}</div>
+      ${pts.length ? '<p class="hint">Нажми на точку — покажу подходы. Свайп влево-вправо листает период.</p>' : ''}
+      ${sel ? histDetail(sel, isW) : ''}
+    </section>
+    <section class="panel"><h2 class="h2">Записи</h2>
+      ${logs.length ? `<table class="tbl"><thead><tr><th>Дата</th><th>Подходы</th><th>Объём</th><th>Как было</th></tr></thead><tbody>
+        ${logs.slice().sort((a, b) => b.d.localeCompare(a.d)).map(l => `<tr class="${l.st}"><td>${fmtDate(l.d)}</td><td>${l.st === 'skip' ? 'пропуск' : l.s.map(([w, r]) => w ? `${E.fmtW(w)}×${r}` : r).join(', ')}</td><td>${l.st === 'skip' ? '—' : E.fmtW(Math.round(l.s.reduce((a, [w, r]) => a + setKg(l, w) * (r || 0), 0)))} кг</td><td>${{ easy: 'легко', ok: 'норм', hard: 'тяжело' }[l.f] || '—'}${l.st === 'part' ? ', не всё' : ''}</td></tr>`).join('')}
+        </tbody></table>` : '<p class="muted small">Пока пусто.</p>'}
+    </section>`;
+}
+/* --- история: состояние и периоды --- */
+function histState(id) {
+  ui.hist = ui.hist || {};
+  if (!ui.hist[id]) ui.hist[id] = { mode: 'week', off: 0, sel: null };
+  return ui.hist[id];
+}
+function histRange(mode, off) {
+  const now = new Date(); now.setHours(12, 0, 0, 0);
+  if (mode === 'week') {
+    const s = E.mondayOf(now); s.setDate(s.getDate() + off * 7);
+    const e = new Date(s); e.setDate(e.getDate() + 7);
+    const last = new Date(e); last.setDate(last.getDate() - 1);
+    return { start: s, end: e, label: `${fmtDate(E.ymd(s))} – ${fmtDate(E.ymd(last))}` };
+  }
+  if (mode === 'month') {
+    const s = new Date(now.getFullYear(), now.getMonth() + off, 1);
+    const e = new Date(now.getFullYear(), now.getMonth() + off + 1, 1);
+    return { start: s, end: e, label: s.toLocaleDateString('ru', { month: 'long', year: 'numeric' }) };
+  }
+  const y = now.getFullYear() + off;
+  return { start: new Date(y, 0, 1), end: new Date(y + 1, 0, 1), label: String(y) };
+}
+function histPoints(id, mode, start, end) {
+  const a = E.ymd(start), b = E.ymd(end);
+  const logs = U.logs.filter(l => l.ex === id && l.st !== 'skip' && l.d >= a && l.d < b);
+  const by = {};
+  for (const l of logs) {
+    const k = mode === 'year' ? l.d.slice(0, 7) : l.d;
+    const g = by[k] || (by[k] = { k, d: l.d, sets: [], vol: 0 });
+    for (const [w, r] of l.s || []) { if (!(r > 0)) continue; g.sets.push({ d: l.d, w, r }); g.vol += setKg(l, w) * r; }
+  }
+  return Object.values(by).sort((x, y) => x.k.localeCompare(y.k)).map(g => {
+    const best = g.sets.reduce((m, s) => (s.w > m.w || (s.w === m.w && s.r > m.r)) ? s : m, { w: 0, r: 0 });
+    return { ...g, w: best.w, r: best.r, label: g.k.length === 7 ? g.k.slice(5, 7) + '.' + g.k.slice(0, 4) : fmtDate(g.d) };
+  });
+}
+function histChart(pts, sel, isW) {
+  const W = 340, H = 130, P = 14;
+  const ys = pts.map(p => isW ? p.w : p.r); let lo = Math.min(...ys), hi = Math.max(...ys); if (hi === lo) { hi += 1; lo = Math.max(0, lo - 1); }
+  const X = i => P + (pts.length === 1 ? (W - 2 * P) / 2 : i * (W - 2 * P) / (pts.length - 1));
+  const Y = v => H - P - (v - lo) / (hi - lo) * (H - 2 * P);
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(isW ? p.w : p.r).toFixed(1)}`).join('');
+  return `<svg class="chart hist" viewBox="0 0 ${W} ${H + 20}" role="img" aria-label="График по периодам">
+    <path d="${d}L${X(pts.length - 1)},${H}L${X(0)},${H}Z" class="ch-area"/><path d="${d}" class="ch-line"/>
+    ${pts.map((p, i) => `<g data-hpt="${i}" class="ch-pt"><circle cx="${X(i)}" cy="${Y(isW ? p.w : p.r)}" r="11" class="ch-hit"/><circle cx="${X(i)}" cy="${Y(isW ? p.w : p.r)}" r="${i === sel ? 5.5 : 3}" class="${i === sel ? 'ch-last' : 'ch-dot'}"/></g>`).join('')}
+    <text x="${P}" y="${H + 16}" class="ch-t">${pts[0].label}</text><text x="${W - P}" y="${H + 16}" text-anchor="end" class="ch-t">${pts[pts.length - 1].label}</text>
+    <text x="${X(pts.length - 1)}" y="${Y(isW ? pts[pts.length - 1].w : pts[pts.length - 1].r) - 10}" text-anchor="end" class="ch-v">${isW ? E.fmtW(pts[pts.length - 1].w) + ' кг' : pts[pts.length - 1].r + ' повт'}</text></svg>`;
+}
+function histDetail(p, isW) {
+  const byD = {};
+  for (const s of p.sets) (byD[s.d] = byD[s.d] || []).push(s);
+  return `<div class="hist-detail"><p class="hd-d">${fmtDate(p.d)}</p>
+    ${Object.entries(byD).map(([d, ss]) => `<p class="hd-row"><span>${fmtDate(d)}</span><b>${ss.map(s => s.w ? `${E.fmtW(s.w)}×${s.r}` : `${s.r}`).join(', ')}</b></p>`).join('')}
+    <p class="hd-sum">Объём: ${E.fmtW(Math.round(p.vol))} кг · подходов: ${p.sets.length}</p></div>`;
 }
 function lineChart(pts) {
   const W = 320, H = 120, P = 10;
@@ -974,12 +1095,20 @@ function renderMain() {
   tick(); hydrateMedia(app); if ($('#partnerList')) loadPartner();
   if (ui.tab === 'friends') loadCompany(); else stopSubs();
   $('.tabbar [data-tab=friends]')?.classList.toggle('has-dot', !!ui.unread);
+  setTimeout(maybeAskLeave, 300);
 }
 
 app.addEventListener('click', ev => {
   const vs = ev.target.closest('[data-vsinfo]'); if (vs) { const b = $('#vsInfo'); if (b) b.textContent = vs.dataset.vsinfo; return; }
-  const mg = ev.target.closest('[data-mg]');
-  if (mg) { const st = muscleStatus()[mg.dataset.mg]; const box = $('#mzInfo'); if (box) box.textContent = `${E.GROUPS[mg.dataset.mg]}: ${st.days == null ? 'ещё не тренировал' : st.days === 0 ? 'тренировал сегодня' : `последний раз ${st.days} ${plural(st.days, 'день', 'дня', 'дней')} назад`}${st.sets ? `, на этой неделе ${st.sets} ${plural(st.sets, 'подход', 'подхода', 'подходов')}` : ''}.`; return; }
+  const mz = ev.target.closest('[data-mz]');
+  if (mz) { const st = muscleStatus()[mz.dataset.mz]; const box = $('#mzInfo'); const name = BD.ZONE_NAME[mz.dataset.mz] || mz.dataset.mz;
+    if (box) box.textContent = `${name[0].toUpperCase() + name.slice(1)}: ${st?.days == null ? 'ещё не тренировал' : st.days === 0 ? 'тренировал сегодня' : `последний раз ${st.days} ${plural(st.days, 'день', 'дня', 'дней')} назад`}${st?.sets ? `, на этой неделе ${st.sets} ${plural(st.sets, 'подход', 'подхода', 'подходов')}` : ''}.`; return; }
+  const hm = ev.target.closest('[data-hm]');
+  if (hm) { const h = histState(ui.sub.ex); h.mode = hm.dataset.hm; h.off = 0; h.sel = null; renderMain(); return; }
+  const hp = ev.target.closest('[data-hp]');
+  if (hp) { const h = histState(ui.sub.ex); h.off += +hp.dataset.hp; h.sel = null; renderMain(); return; }
+  const hpt = ev.target.closest('[data-hpt]');
+  if (hpt) { const h = histState(ui.sub.ex); const i = +hpt.dataset.hpt; h.sel = h.sel === i ? null : i; renderMain(); return; }
   const t = ev.target.closest('button, [data-act]'); if (!t) return;
   if (t.dataset.tab) { ui.tab = t.dataset.tab; ui.sub = null; renderMain(); scrollTo(0, 0); return; }
   if (t.id === 'fab') { ui.timer ? (clearInterval(ui.timer.h), ui.timer = null, keepAwake(false), tick(), toast('Таймер остановлен')) : openTimer(); return; }
@@ -990,7 +1119,7 @@ app.addEventListener('click', ev => {
   if (t.dataset.friend) { ui.sub = { friend: t.dataset.friend }; stopSubs(); renderFriend(t.dataset.friend); scrollTo(0, 0); return; }
   if (t.dataset.theme) { U.theme = t.dataset.theme; applyTheme(); save(); renderMain(); return; }
   if (t.dataset.month) { openMonth(t.dataset.month); return; }
-  if (t.dataset.mg) return;
+  if (t.dataset.mz) return;
   if (t.dataset.csub) { ui.csub = t.dataset.csub; ui.sub = null; renderMain(); return; }
   if (t.dataset.rmode) { ui.rmode = t.dataset.rmode; loadCompany(); return; }
   if (t.dataset.rg) { ui.rgroup = t.dataset.rg; loadCompany(); return; }
@@ -1967,27 +2096,18 @@ function openMeas() {
 function muscleStatus() {
   const last = {}, sets = {}; const wk = E.weekKey();
   for (const l of U.logs) { if (l.st === 'skip') continue; const e = E.exById[l.ex]; if (!e) continue;
-    for (const g of [e.g, ...(e.sec || []).slice(0, 2)]) { if (!last[g] || l.d > last[g]) last[g] = l.d; }
-    if (l.wk === wk) sets[e.g] = (sets[e.g] || 0) + (l.s || []).length; }
+    for (const z of E.zonesOf(e)) {
+      if (!last[z] || l.d > last[z]) last[z] = l.d;
+      if (l.wk === wk) sets[z] = (sets[z] || 0) + (l.s || []).length;
+    } }
   const st = {}; const t = new Date(E.today());
-  for (const g of E.GROUP_ORDER) { const d = last[g] ? Math.round((t - new Date(last[g])) / 864e5) : null; st[g] = { days: d, sets: sets[g] || 0, k: d == null ? 'never' : d <= 2 ? 'load' : d <= 6 ? 'rest' : 'old' }; }
+  for (const z of Object.keys(BD.ZONE_NAME)) { const d = last[z] ? Math.round((t - new Date(last[z])) / 864e5) : null; st[z] = { days: d, sets: sets[z] || 0, k: d == null ? 'never' : d <= 2 ? 'load' : d <= 6 ? 'rest' : 'old' }; }
   return st;
-}
-function bodySvg(side, st) {
-  const R = (g, shape) => `<g class="mz mz-${st[g]?.k || 'never'}" data-mg="${g}">${shape}</g>`;
-  const front = `${R('shoulders', '<circle cx="34" cy="62" r="11"/><circle cx="86" cy="62" r="11"/>')}${R('chest', '<rect x="40" y="56" width="19.5" height="25" rx="7"/><rect x="60.5" y="56" width="19.5" height="25" rx="7"/>')}
-    ${R('biceps', '<ellipse cx="28" cy="93" rx="7" ry="15"/><ellipse cx="92" cy="93" rx="7" ry="15"/>')}${R('forearms', '<ellipse cx="24" cy="126" rx="6" ry="16"/><ellipse cx="96" cy="126" rx="6" ry="16"/>')}
-    ${R('abs', '<rect x="47" y="85" width="26" height="44" rx="8"/>')}${R('quads', '<ellipse cx="50" cy="168" rx="10.5" ry="29"/><ellipse cx="70" cy="168" rx="10.5" ry="29"/>')}${R('calves', '<ellipse cx="49" cy="224" rx="7" ry="19"/><ellipse cx="71" cy="224" rx="7" ry="19"/>')}`;
-  const back = `${R('traps', '<path d="M46 46 L60 40 L74 46 L66 62 L54 62 Z"/>')}${R('shoulders', '<circle cx="34" cy="62" r="11"/><circle cx="86" cy="62" r="11"/>')}
-    ${R('back', '<path d="M42 62 Q60 66 78 62 L76 104 Q60 112 44 104 Z"/>')}${R('lowerback', '<rect x="50" y="108" width="20" height="20" rx="6"/>')}
-    ${R('triceps', '<ellipse cx="28" cy="93" rx="7" ry="15"/><ellipse cx="92" cy="93" rx="7" ry="15"/>')}${R('forearms', '<ellipse cx="24" cy="126" rx="6" ry="16"/><ellipse cx="96" cy="126" rx="6" ry="16"/>')}
-    ${R('hams', '<circle cx="50" cy="140" r="11"/><circle cx="70" cy="140" r="11"/><ellipse cx="50" cy="176" rx="10" ry="22"/><ellipse cx="70" cy="176" rx="10" ry="22"/>')}${R('calves', '<ellipse cx="49" cy="224" rx="8" ry="19"/><ellipse cx="71" cy="224" rx="8" ry="19"/>')}`;
-  return `<svg viewBox="0 0 120 250" class="body"><circle cx="60" cy="22" r="13" class="head"/><rect x="54" y="34" width="12" height="10" class="head"/>${side === 'front' ? front : back}</svg>`;
 }
 function musclePanel() {
   const st = muscleStatus();
   return `<section class="panel"><h2 class="h2">Карта мышц</h2>
-    <div class="bodies"><figure>${bodySvg('front', st)}<figcaption>Спереди</figcaption></figure><figure>${bodySvg('back', st)}<figcaption>Сзади</figcaption></figure></div>
+    <div class="bodies"><figure>${BD.bodySvg('front', st)}<figcaption>Спереди</figcaption></figure><figure>${BD.bodySvg('back', st)}<figcaption>Сзади</figcaption></figure></div>
     <div class="mz-legend"><span><i class="mz-load"></i>Нагружено (1–2 дня)</span><span><i class="mz-rest"></i>Отдохнуло</span><span><i class="mz-old"></i>Давно (7+ дней)</span><span><i class="mz-never"></i>Не трогал</span></div>
     <p class="hint" id="mzInfo">Нажми на мышцу — покажу подробности.</p></section>`;
 }
@@ -2301,5 +2421,9 @@ function cleanChat() { if (!store.remote || ui.chatCleaned) return; ui.chatClean
   U = store.user; if (U) { normalizeUser(); firstAch(); watchChat(); refreshChal(); }
   store.onSync = ok => { if (!ok) toast('Нет связи с базой. Сохранил на телефоне, отправлю позже.'); };
   if (!U) renderLogin(); else renderMain();
+  // вернулся в приложение — если с «Ещё нет» прошло 10 минут, спросим снова
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') setTimeout(maybeAskLeave, 500);
+  });
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

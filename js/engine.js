@@ -96,6 +96,29 @@ export function zoneOf(e) {
 }
 
 /* ---------- блоки дней ---------- */
+// какие зоны тела затронуты упражнением (для карты мышц)
+const BODY_ZONE = {
+  chest: { up: ['chest_up'], low: ['chest_low'], mid: ['chest_up', 'chest_low'] },
+  shoulders: { front: ['delt_front'], side: ['delt_front'], rear: ['delt_rear'], all: ['delt_front'] },
+  back: { lats: ['lats'], mid: ['lats'], low: ['lowerback'], all: ['lats'] },
+  biceps: { long: ['biceps'], short: ['biceps'], brach: ['biceps'], all: ['biceps'] },
+  triceps: { long: ['triceps_long'], lat: ['triceps_lat'], med: ['triceps_lat'], all: ['triceps_long', 'triceps_lat'] },
+  abs: { up: ['abs_up'], low: ['abs_low'], obl: ['obliques'], all: ['abs_up', 'abs_low'] },
+  quads: { squat: ['quad_lat', 'quad_rf', 'quad_med'], press: ['quad_lat', 'quad_rf'], iso: ['quad_rf'] },
+  hams: { hinge: ['hams_bf', 'hams_st', 'glute'], curl: ['hams_bf', 'hams_st'], glute: ['glute'] },
+  calves: { gastroc: ['calves'], soleus: ['calves_deep'], all: ['calves'] },
+  forearms: { grip: ['forearm'], all: ['forearm'] },
+  traps: { all: ['traps'] },
+  lowerback: { all: ['lowerback'] },
+};
+export function zonesOf(e) {
+  if (!e?.g) return [];
+  const m = BODY_ZONE[e.g]; if (!m) return [];
+  const k = zoneOf(e)?.k || 'all';
+  return m[k] || m.all || [];
+}
+
+/* ---------- блоки дней ---------- */
 // слот: [группа, механика c/i/null]
 const B = (title, slots) => ({ title, slots });
 export const BLOCKS = {

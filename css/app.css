@@ -245,6 +245,17 @@ img { display: block; }
 .ch-last { fill: var(--lime); }
 .ch-t { fill: var(--mute); font-size: 10px; font-family: var(--body); }
 .ch-v { fill: var(--text); font: 600 12px var(--display); }
+.ch-hit { fill: transparent; cursor: pointer; }
+.ch-pt { cursor: pointer; }
+.hist-seg { margin-bottom: 12px; }
+.hist-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.hist-nav b { font: 600 15px var(--display); text-align: center; flex: 1; }
+.hist-nav .icon-btn { font-size: 22px; line-height: 1; color: var(--lime); }
+.hist-detail { background: var(--s2); border-radius: 16px; padding: 12px 14px; margin-top: 10px; }
+.hd-d { font: 700 15px var(--display); margin: 0 0 6px; }
+.hd-row { display: flex; justify-content: space-between; gap: 10px; margin: 3px 0; font-size: 13px; color: var(--mute); }
+.hd-row b { color: var(--text); font-weight: 600; }
+.hd-sum { margin: 8px 0 0; font-size: 12px; color: var(--mute); }
 .inline-form { display: flex; gap: 8px; }
 .inline-form input { flex: 1; height: 44px; font-size: 15px; min-width: 0; }
 .jlist, .flist { display: flex; flex-direction: column; }
@@ -512,6 +523,7 @@ label.btn { cursor: pointer; }
 .bodies figure { margin: 0; text-align: center; }
 .bodies figcaption { font-size: 12px; color: var(--mute); }
 .body { width: 100%; max-height: 240px; }
+.body-base polygon { fill: var(--s3); }
 .body .head { fill: var(--s3); }
 .mz { cursor: pointer; transition: opacity .2s; }
 .mz-load { fill: var(--lime); }
