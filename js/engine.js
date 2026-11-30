@@ -734,3 +734,92 @@ export function userWeekNo(createdAt, wk) {
 export function fmtW(w) { return (Math.round(w * 10) / 10).toString().replace('.', ','); }
 export function repsText(rx) { if (rx.time) return `${rx.target} сек`; if (rx.dp) return String(rx.target); return rx.lo === rx.hi ? `${rx.lo}` : `${rx.lo}–${rx.hi}`; }
 export function workoutMinutes(n, rest) { return Math.round(n * (3.5 * (rest + 45) / 60) + 8); }
+
+/* ================= аналитика для опытных ================= */
+
+// недельный объём: сколько рабочих подходов на группу — и в каких пределах норма
+export const VOLUME_NORMS = {
+  chest: [10, 20], back: [10, 20], quads: [10, 20], hams: [8, 16], shoulders: [8, 16],
+  biceps: [6, 14], triceps: [6, 14], calves: [6, 16], abs: [6, 16], traps: [4, 12], forearms: [4, 12], lowerback: [4, 12],
+};
+export function weekVolume(logs, wk) {
+  const out = {};
+  for (const l of logs || []) {
+    if (l.st === 'skip' || l.wk !== wk) continue;
+    const e = exById[l.ex]; if (!e) continue;
+    const n = (l.s || []).length;
+    out[e.g] = (out[e.g] || 0) + n;
+  }
+  return out;
+}
+export function volumeGrade(g, n) {
+  const [lo, hi] = VOLUME_NORMS[g] || [6, 16];
+  if (!n) return 'none';
+  if (n < lo) return 'low';
+  if (n > hi) return 'high';
+  return 'ok';
+}
+/* лучший подход по расчётному максимуму — для рекордов */
+export function prs(logs) {
+  const best = {};
+  for (const l of logs || []) {
+    if (l.st === 'skip') continue;
+    for (const [w, r] of l.s || []) {
+      if (!(r > 0) || r > 12) continue;
+      const v = w > 0 ? epley(w, r) : r;
+      const cur = best[l.ex];
+      if (!cur || v > cur.v) best[l.ex] = { ex: l.ex, v, w, r, d: l.d };
+    }
+  }
+  return best;
+}
+/* рекорды за всё время + насколько побит предыдущий */
+export function prHistory(logs) {
+  const by = {};
+  for (const l of logs || []) {
+    if (l.st === 'skip') continue;
+    for (const [w, r] of l.s || []) {
+      if (!(r > 0) || r > 12) continue;
+      const v = w > 0 ? epley(w, r) : r;
+      (by[l.ex] = by[l.ex] || []).push({ v, w, r, d: l.d });
+    }
+  }
+  const out = {};
+  for (const [ex, arr] of Object.entries(by)) {
+    arr.sort((a, b) => b.v - a.v || a.d.localeCompare(b.d));
+    const top = arr[0];
+    const prev = arr.find(x => x.d < top.d);
+    out[ex] = { ...top, prev: prev?.v || 0, gain: prev ? Math.round((top.v - prev.v) * 10) / 10 : 0 };
+  }
+  return out;
+}
+/* дневник: что делали в конкретный день */
+export function diary(logs, d) {
+  return (logs || []).filter(l => l.d === d && l.st !== 'skip');
+}
+/* текстовый разбор недели: рост, застой, объём */
+export function weekReview(logs, wk, profile) {
+  const lines = [];
+  const vol = weekVolume(logs, wk);
+  const groups = Object.keys(vol).sort((a, b) => vol[b] - vol[a]);
+  const low = groups.filter(g => volumeGrade(g, vol[g]) === 'low');
+  const ok = groups.filter(g => volumeGrade(g, vol[g]) === 'ok');
+  if (groups.length) {
+    const top = groups.slice(0, 3).map(g => `${GROUP_SHORT[g]} ${vol[g]}`).join(', ');
+    lines.push(`Объём за неделю: ${top}${ok.length ? '' : ''}.`);
+    if (low.length) lines.push(`Мало подходов: ${low.map(g => GROUP_SHORT[g]).join(', ')} — добавь 2–3 подхода.`);
+  } else lines.push('На этой неделе ещё нет отмеченных подходов.');
+  // застой: упражнение не растёт 3 недели при 3+ тренировках
+  const byEx = {};
+  for (const l of logs || []) { if (l.st === 'skip') continue; (byEx[l.ex] = byEx[l.ex] || []).push(l); }
+  let stale = 0;
+  for (const [id, ls] of Object.entries(byEx)) {
+    if (ls.length < 3) continue;
+    const recent = ls.filter(l => l.wk === wk || weekDiff(l.wk, wk) <= 3);
+    if (recent.length < 3) continue;
+    const bests = recent.map(l => Math.max(0, ...(l.s || []).map(([w, r]) => w > 0 ? epley(w, r) : r)));
+    if (Math.max(...bests) - Math.min(...bests) < 0.6 && stale < 2) { stale++; lines.push(`${exById[id]?.name || id}: три недели без роста — смени вес или диапазон.`); }
+  }
+  return lines;
+}
+function weekDiff(a, b) { return Math.abs(weekNum(a) - weekNum(b)) + Math.abs(+a.slice(0, 4) - +b.slice(0, 4)) * 53; }

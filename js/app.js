@@ -82,6 +82,30 @@ function toast(msg, ms = 2600) {
 }
 function save() { store.save(); }
 
+/* ---------- бэкап: сохранить/восстановить всё ---------- */
+function exportData() {
+  try {
+    const data = { app: 'dozhim', v: 1, at: Date.now(), team: store.team, user: U };
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `dozhim-${E.today()}.json`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast('Файл сохранён');
+  } catch { toast('Не получилось сохранить'); }
+}
+async function importData(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data?.user || !Array.isArray(data.user.logs)) throw new Error('bad');
+    if (!confirm('Заменить текущие данные файлом? Старое останется в общей базе.')) return;
+    Object.assign(U, data.user);
+    store.user = U; save(true); renderMain();
+    toast('Данные восстановлены');
+  } catch { toast('Файл не подошёл'); }
+}
+
 /* ---------- мотивация ---------- */
 const SPLASH_PHOTOS = 15; // фото лежат в img/splash/1.jpg … 15.jpg
 let splashClose = null;
@@ -421,7 +445,7 @@ function resultLine(e, r) {
   if (r.st === 'skip') return `<p class="res skip">Пропущено</p>`;
   const feel = r.rir != null ? `в запасе ${r.rir}` : ({ easy: 'легко', ok: 'нормально', hard: 'тяжело' }[r.f] || '');
   const sets = r.s.map(([w, n]) => w ? `${E.fmtW(w)}×${n}` : `${n}`).join(', ');
-  return `<p class="res ${r.st}">${r.st === 'done' ? 'Сделал' : 'Сделал не всё'}: ${sets}${feel ? `, ${feel}` : ''}</p>`;
+  return `<p class="res ${r.st}">${r.st === 'done' ? 'Сделал' : 'Сделал не всё'}: ${sets}${feel ? `, ${feel}` : ''}</p>${r.note ? `<p class="res-note">${ic('note')} ${esc(r.note)}</p>` : ''}`;
 }
 
 /* ---------- лист ввода результата ---------- */
@@ -472,6 +496,7 @@ function openLog(slot, mode, opt = {}) {
     : `<p class="sub">Как было?</p>
     <div class="seg three" id="feelSeg">${[['easy', 'Легко'], ['ok', 'Нормально'], ['hard', 'Тяжело']].map(([v, t]) => `<button data-f="${v}" class="${feel === v ? 'on' : ''}">${t}</button>`).join('')}</div>
     ${bw ? '' : `<p class="muted small feel-hint">Легко — в следующий раз прибавлю вес. Нормально — добавлю повторы, а у верха диапазона — вес. Тяжело — повторим то же самое.</p>`}`}
+    <label class="field"><span>Заметка (необязательно)</span><input id="logNote" maxlength="90" placeholder="например: болело плечо" value="${esc(prev?.note || '')}"></label>
     <button class="btn primary big" id="saveLog">Сохранить</button>`);
   const hint = () => { $('#stHint').textContent = st === 'done' ? 'Проверь цифры и отметь ощущения.' : 'Впиши, сколько реально получилось в каждом подходе.'; };
   hint();
@@ -502,7 +527,8 @@ function openLog(slot, mode, opt = {}) {
     }
     const before = { ...(U.exs[id] || {}) };
     if (expert) feel = rir <= 0 ? 'hard' : rir <= 2 ? 'ok' : 'easy';
-    commitResult(slot, { st, s, f: feel, ...(expert ? { rir } : {}), ...(test ? { test } : {}) });
+    const noteTxt = ($('#logNote', el)?.value || '').trim();
+    commitResult(slot, { st, s, f: feel, ...(expert ? { rir } : {}), ...(test ? { test } : {}), ...(noteTxt ? { note: noteTxt } : {}) });
     closeSheet(); renderMain();
     if (ssRole(w, d, slot) === 'top' && st !== 'skip') { toast('Суперсет: сразу следующее упражнение, без отдыха'); return; }
     const nx = U.exs[id] || {}; const nrx = rxFor(id, slot);
@@ -540,7 +566,7 @@ function commitResult(slot, r) {
   // дата — того дня недели, который отмечаешь (если он уже прошёл), иначе сегодня
   // дата — того дня, который отмечаешь (даже если он ещё впереди): иначе пятничная запись падала на сегодня
   const dd = E.ymd(E.dateOfDay(w.key, d)); const ld = dd;
-  U.logs.push({ d: ld, wk: w.key, day: d, slot, ex: id, s: [...(r.test || []).map(x => [x.w, x.r]), ...r.s], st: r.st, ...(r.test ? { nt: r.test.length } : {}), f: r.f || null, t: Date.now(), ...(r.rir != null ? { rir: r.rir } : {}) });
+  U.logs.push({ d: ld, wk: w.key, day: d, slot, ex: id, s: [...(r.test || []).map(x => [x.w, x.r]), ...r.s], st: r.st, ...(r.test ? { nt: r.test.length } : {}), f: r.f || null, t: Date.now(), ...(r.rir != null ? { rir: r.rir } : {}), ...(r.note ? { note: r.note } : {}) });
   U.logs.sort((a, b) => a.d.localeCompare(b.d) || (a.t || 0) - (b.t || 0));
   if (ld === E.today() && r.st !== 'skip') U.liveAt = Date.now();
   // всё, что случилось из-за этой отметки (ачивки, цели, посты), запоминаем — чтобы «Сбросить» вернул как было
@@ -548,6 +574,16 @@ function commitResult(slot, r) {
   w.res[d][slot].fx = fx; ui.fx = fx;
   try { checkGoals(); updChalVals(); onEvent('result', { ex: id, r, day: d }); } finally { ui.fx = null; }
   save();
+  // сразу запускаем отдых: по типу упражнения + поправка на то, как прошло
+  if (ld === E.today() && r.st !== 'skip') startTimer(restSeconds(rxNow, r.f, r.st));
+}
+/* отдых: база из плана + поправки по факту */
+function restSeconds(rx, feel, status) {
+  let s = rx?.rest || 90;
+  if (status === 'part') s += 30;
+  if (feel === 'hard') s += 15;
+  if (feel === 'easy') s -= 15;
+  return Math.max(30, Math.min(300, Math.round(s)));
 }
 function undoResult(slot) {
   const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const old = w.res[d]?.[slot]; if (!old) return;
@@ -841,6 +877,7 @@ function renderHome() {
 
 /* ---------- прогресс ---------- */
 function renderProgress() {
+  if (ui.sub?.diary) return renderDiary(ui.sub.diary);
   if (ui.sub?.ex) return renderExHistory(ui.sub.ex);
   const logs = U.logs.filter(l => l.st !== 'skip');
   const dates = [...new Set(logs.map(l => l.d))];
@@ -856,11 +893,15 @@ function renderProgress() {
       <div><b>${thisWeek}</b><small>на этой неделе</small></div>
       <div><b>${records}</b><small>${plural(records, 'упражнение', 'упражнения', 'упражнений')} с ростом</small></div>
     </section>
+    ${reviewPanel()}
+    ${volumePanel()}
     ${levelPanel()}
     ${strengthPanel()}
     ${goalsPanel()}
     ${musclePanel()}
+    ${recordsPanel()}
     ${monthAgoPanel()}
+    ${diaryPanel()}
     ${monthPanel()}
     ${measPanel()}
     ${achPanel()}
@@ -881,6 +922,48 @@ function renderProgress() {
 }
 const bestW = l => Math.max(0, ...(l.s || []).map(s => s[0]));
 const bestR = l => Math.max(0, ...(l.s || []).map(s => s[1]));
+
+/* --- разбор недели, объём, рекорды, дневник --- */
+function reviewPanel() {
+  const lines = E.weekReview(U.logs, E.weekKey(), U.profile);
+  return `<section class="panel"><div class="panel-h"><h2 class="h2">Разбор недели</h2></div>
+    ${lines.map(t => `<p class="rev">${esc(t)}</p>`).join('')}</section>`;
+}
+function volumePanel() {
+  const vol = E.weekVolume(U.logs, E.weekKey());
+  const rows = E.GROUP_ORDER.filter(g => E.VOLUME_NORMS[g]).map(g => {
+    const n = vol[g] || 0; const [lo, hi] = E.VOLUME_NORMS[g]; const gr = E.volumeGrade(g, n);
+    return `<div class="vrow"><span class="vn">${E.GROUP_SHORT[g]}</span>
+      <span class="vbar"><i class="${gr}" style="width:${Math.min(100, Math.round(n / (hi * 1.15) * 100))}%"></i></span>
+      <b class="vv">${n}<small>/${lo}–${hi}</small></b></div>`;
+  }).join('');
+  return `<section class="panel"><div class="panel-h"><h2 class="h2">Объём недели</h2><span class="muted small">подходов</span></div>
+    <div class="vlist">${rows}</div>
+    <p class="hint">Норма — рабочие подходы на группу за неделю. Меньше — добавь, больше — можно разгрузиться.</p></section>`;
+}
+function recordsPanel() {
+  const pr = E.prHistory(U.logs);
+  const list = Object.values(pr).sort((a, b) => b.v - a.v).slice(0, 8);
+  if (!list.length) return `<section class="panel"><h2 class="h2">Рекорды</h2><p class="muted small">Отметь тренировку — тут появятся личные рекорды.</p></section>`;
+  return `<section class="panel"><div class="panel-h"><h2 class="h2">Рекорды</h2></div>
+    <div class="reclist">${list.map(x => { const e = E.exById[x.ex]; return `<div class="recrow"><span class="rn">${esc(e?.name || x.ex)}<small>${fmtDate(x.d)}</small></span>
+      <b>${x.w ? `${E.fmtW(x.w)}×${x.r}` : `${x.r} повт`}</b>
+      <i class="${x.gain > 0 ? 'up' : ''}">${x.w ? '≈' + Math.round(x.v) + ' кг' : ''}${x.gain > 0 ? ` +${E.fmtW(x.gain)}` : ''}</i></div>`; }).join('')}</div></section>`;
+}
+function diaryPanel() {
+  const dates = [...new Set(U.logs.filter(l => l.st !== 'skip').map(l => l.d))].sort().reverse().slice(0, 4);
+  if (!dates.length) return `<section class="panel"><h2 class="h2">Дневник зала</h2><p class="muted small">Появится, когда отметишь тренировку.</p></section>`;
+  return `<section class="panel"><div class="panel-h"><h2 class="h2">Дневник зала</h2></div>
+    ${dates.map(d => { const ls = E.diary(U.logs, d); const ton = ls.reduce((a, l) => a + (l.s || []).reduce((b, [w, r]) => b + (w || 0) * (r || 0), 0), 0);
+      return `<button class="dayrow" data-diaryd="${d}"><b>${fmtDate(d)}</b><span>${ls.length} ${plural(ls.length, 'упражнение', 'упражнения', 'упражнений')}</span><i>${E.fmtW(Math.round(ton))} кг ›</i></button>`; }).join('')}</section>`;
+}
+function renderDiary(d) {
+  const ls = E.diary(U.logs, d).sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
+  const ton = ls.reduce((a, l) => a + (l.s || []).reduce((b, [w, r]) => b + (w || 0) * (r || 0), 0), 0);
+  return `<header class="top"><button class="icon-btn" data-back>${ic('back')}</button><div class="grow"><h1 class="h-sub">${fmtDate(d)}</h1><p class="muted small">${ls.length} ${plural(ls.length, 'упражнение', 'упражнения', 'упражнений')} · ${E.fmtW(Math.round(ton))} кг</p></div></header>
+    <section class="panel">${ls.length ? ls.map(l => { const e = E.exById[l.ex]; const sets = (l.s || []).map(([w, r]) => w ? `${E.fmtW(w)}×${r}` : `${r}`).join(', ');
+      return `<div class="drow"><span class="dn">${esc(e?.name || l.ex)}</span><b>${sets}</b><small>${{ easy: 'легко', ok: 'норм', hard: 'тяжело' }[l.f] || ''}${l.note ? ' · ' + esc(l.note) : ''}</small></div>`; }).join('') : '<p class="muted">Ничего нет.</p>'}</section>`;
+}
 function relDay(d) {
   const n = Math.round((new Date(E.today()) - new Date(d)) / 86400000);
   if (n < 0) return `через ${-n} ${plural(-n, 'день', 'дня', 'дней')}`;
@@ -1043,6 +1126,11 @@ function renderProfile() {
     <section class="panel"><button class="btn ghost" data-act="rebuild">Пересобрать всю неделю</button>
       <button class="btn ghost" data-act="rebuildRest">Пересобрать только оставшиеся дни</button>
       <p class="hint">«Всю неделю» — новые упражнения на все дни, отметки переедут на совпавшие. «Оставшиеся дни» — дни, где ты уже что-то отмечал, остаются как есть, остальные пересобираются. Журнал не трогается.</p></section>
+    <section class="panel"><h2 class="h2">Данные</h2>
+      <button class="btn soft" data-act="export">Сохранить всё в файл</button>
+      <label class="btn ghost" for="impFile">Загрузить из файла</label>
+      <input id="impFile" type="file" accept="application/json,.json" hidden>
+      <p class="hint">В файле — вся история, веса, замеры и свои упражнения. Держи копию в облаке: если телефон потеряется, данные восстановятся.</p></section>
     <section class="panel"><p class="muted small">Как добавить на экран iPhone: открой сайт в Safari → кнопка «Поделиться» → «На экран „Домой“».</p>
       <button class="btn ghost danger" data-act="logout">Выйти</button></section>
     <p class="credits">Фото упражнений: открытая база free-exercise-db.</p>`;
@@ -1136,6 +1224,7 @@ app.addEventListener('click', ev => {
   if (t.dataset.day !== undefined && t.classList.contains('dcell')) { ui.day = +t.dataset.day; renderMain(); return; }
   if (t.dataset.go) { ui.tab = t.dataset.go; renderMain(); return; }
   if (t.dataset.back !== undefined) { ui.sub = null; renderMain(); return; }
+  if (t.dataset.diaryd) { ui.sub = { diary: t.dataset.diaryd }; renderMain(); scrollTo(0, 0); return; }
   if (t.dataset.exhist) { ui.tab = 'progress'; ui.sub = { ex: t.dataset.exhist }; renderMain(); scrollTo(0, 0); return; }
   if (t.dataset.ex) { ui.sub = { ex: t.dataset.ex }; renderMain(); scrollTo(0, 0); return; }
   if (t.dataset.friend) { ui.sub = { friend: t.dataset.friend }; stopSubs(); renderFriend(t.dataset.friend); scrollTo(0, 0); return; }
@@ -1204,6 +1293,7 @@ app.addEventListener('click', ev => {
     case 'partnerRefresh': loadPartner(); break;
     case 'status': openStatus(); break;
     case 'excel': exportExcel().catch(() => toast('Не получилось выгрузить')); break;
+    case 'export': exportData(); break;
     case 'newMeas': openMeas(); break;
     case 'expert': U.profile.rir = !U.profile.rir; save(); renderMain(); toast(U.profile.rir ? 'Теперь оцениваешь повторы в запасе' : 'Вернул «легко / нормально / тяжело»'); break;
     case 'warmToggle': ui.warmOpen = !ui.warmOpen; t.closest('.warm').classList.toggle('open'); break;
@@ -2449,6 +2539,9 @@ function cleanChat() { if (!store.remote || ui.chatCleaned) return; ui.chatClean
   // вернулся в приложение — если с «Ещё нет» прошло 10 минут, спросим снова
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') setTimeout(maybeAskLeave, 500);
+  });
+  app.addEventListener('change', ev => {
+    if (ev.target?.id === 'impFile') { const f = ev.target.files?.[0]; if (f) importData(f); }
   });
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
