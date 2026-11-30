@@ -730,3 +730,13 @@ label.btn { cursor: pointer; }
 .drow small { grid-column: 1 / -1; font-size: 13px; color: var(--mute); }
 .res-note { margin: -6px 0 12px; font-size: 14px; color: var(--mute); display: flex; gap: 6px; align-items: center; }
 .res-note .ic { width: 15px; height: 15px; }
+
+/* --- статус тренировки: в зале / закрыта --- */
+.sess { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px; background: var(--s2); margin-bottom: 12px; }
+.sess span { display: flex; flex-direction: column; gap: 2px; color: var(--mute); font-size: 13px; flex: 1; }
+.sess b { color: var(--text); font: 600 15px var(--display); }
+.sess .pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 0 4px var(--lime-dim); animation: sessPulse 1.6s infinite; flex: none; }
+.sess.open { background: var(--lime-dim); }
+.sess.done { background: var(--s2); }
+.sess.done .ic { color: var(--lime); }
+@keyframes sessPulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }

@@ -335,6 +335,28 @@ function estMinutes(ids) {
 const fmtDur = m => m >= 60 ? `${Math.floor(m / 60)} ч${m % 60 ? ' ' + (m % 60) + ' мин' : ''}` : `${m} мин`;
 function dayDone(w, d) { const ex = w.ex[d] || []; const r = w.res[d] || {}; return ex.length > 0 && ex.every((_, i) => r[i] && r[i].st !== 'skip'); }
 
+/* ---------- тренировка: пришёл в зал / закрыл ---------- */
+function dayDate(w, d) { return E.ymd(E.dateOfDay(w.key, d)); }
+function sessionOf(w, d) {
+  const date = dayDate(w, d);
+  const logs = U.logs.filter(l => l.d === date && l.st !== 'skip');
+  const saved = U.sessions?.[date] || {};
+  if (!logs.length && !saved.start) return null;
+  const start = saved.start || Math.min(...logs.map(l => l.t || 0));
+  return { date, start, end: saved.end || 0, closed: !!saved.end, n: logs.length, all: dayDone(w, d) };
+}
+function hhmm(ts) { const x = new Date(ts); return `${String(x.getHours()).padStart(2, '0')}:${String(x.getMinutes()).padStart(2, '0')}`; }
+function durText(ms) { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ' ' + (m % 60) + ' мин' : ''}`; }
+function closeSession(d) { const w = ensureWeek(); const date = dayDate(w, d); const s = sessionOf(w, d); U.sessions = U.sessions || {}; U.sessions[date] = { start: s?.start || Date.now(), end: Date.now() }; save(); }
+function reopenSession(d) { const w = ensureWeek(); const date = dayDate(w, d); if (U.sessions?.[date]) { delete U.sessions[date].end; save(); } }
+function sessionStrip(w, d) {
+  const s = sessionOf(w, d); if (!s) return '';
+  const ex = (w.ex[d] || []).length;
+  if (s.closed) return `<div class="sess done">${ic('check')}<span><b>Тренировка закрыта</b>${durText(s.end - s.start)} · ${s.n} ${plural(s.n, 'упражнение', 'упражнения', 'упражнений')}</span><button class="link" data-act="reopen">Открыть снова</button></div>`;
+  if (s.all) return `<div class="sess open"><i class="pulse"></i><span><b>Все упражнения отмечены</b>в зале с ${hhmm(s.start)} · ${durText(Date.now() - s.start)}</span><button class="btn primary sm" data-act="closeSess">Закрыть</button></div>`;
+  return `<div class="sess live"><i class="pulse"></i><span><b>В зале с ${hhmm(s.start)}</b>${s.n} из ${ex} · ${durText(Date.now() - s.start)}</span><button class="link" data-act="closeSess">Закрыть</button></div>`;
+}
+
 function renderWeek() {
   const w = ensureWeek(); const d = ui.day; const today = E.dayIdx();
   const block = w.plan[d]; const date = E.dateOfDay(w.key, d);
@@ -369,6 +391,7 @@ function renderWeek() {
         ${U.plans?.some(x => x.kind === 'day') ? `<button class="chip-btn" data-act="applyDay">${ic('list')} Мой план дня</button>` : ''}
       </div>
       ${dayBanners(w, d)}
+      ${sessionStrip(w, d)}
       ${partnerPanel()}
       ${warmCard(w, d)}
       <div class="ex-list">${ex.map((id, i) => exCard(id, i, res[i], (w.pins?.[d] || []).includes(id) || goalFor(id), ssRole(w, d, i))).join('')}</div>
@@ -573,6 +596,8 @@ function commitResult(slot, r) {
   const fx = { ach: [...(old?.fx?.ach || [])], posts: [...(old?.fx?.posts || [])], goals: [...(old?.fx?.goals || [])], t: old?.fx?.t || Date.now() };
   w.res[d][slot].fx = fx; ui.fx = fx;
   try { checkGoals(); updChalVals(); onEvent('result', { ex: id, r, day: d }); } finally { ui.fx = null; }
+  // первое отмеченное упражнение = «пришёл в зал»
+  if (r.st !== 'skip') { U.sessions = U.sessions || {}; const dk = dayDate(w, d); if (!U.sessions[dk]?.start) U.sessions[dk] = { start: Date.now() }; }
   save();
   // сразу запускаем отдых: по типу упражнения + поправка на то, как прошло
   if (ld === E.today() && r.st !== 'skip') startTimer(restSeconds(rxNow, r.f, r.st));
@@ -646,6 +671,7 @@ function openLeaveAsk() {
     U.gym = U.gym || {};
     if (b.dataset.leftgym !== undefined) {
       U.gym[key] = { ...(U.gym[key] || {}), left: Date.now() };
+      closeSession(ui.day);
       save(); closeSheet(); toast('Хорошей дороги 💪');
     } else {
       U.gym[key] = { ...(U.gym[key] || {}), at: Date.now() };
@@ -832,6 +858,18 @@ function bindInfoTools(e, slot) {
     U.notes[e.id] = { text: t, ...(pl > 0 ? { plat: pl } : {}) }; if (!t && !(pl > 0)) delete U.notes[e.id]; save(); closeSheet(); renderMain(); toast('Заметка сохранена'); });
 }
 function homeEx(id) { for (const h of HOME) for (const [i, n] of h.items) if (i === id) return { id, name: n }; return null; }
+/* код компании: вручную, если не вошёл при регистрации или сменился */
+function openTeam() {
+  const el = openSheet(`<h2 class="sheet-title">Код компании</h2>
+    <p class="muted small">Его даёт тот, кто позвал тебя в компанию. Без верного кода друзей не видно.</p>
+    <label class="field"><span>Код</span><input id="teamIn" value="${esc(store.team || '')}" autocapitalize="off" autocorrect="off" placeholder="например dozhim2026"></label>
+    <button class="btn primary big" id="teamSave">Сохранить</button>`);
+  $('#teamSave', el).addEventListener('click', () => {
+    const v = $('#teamIn', el).value.trim().replace(/\//g, '');
+    if (!v) return toast('Впиши код');
+    store.team = v; save(); closeSheet(); renderMain(); toast('Код сохранён');
+  });
+}
 const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 10 || h >= 20) ? b : c; };
 
 /* ---------- перенос дня ---------- */
@@ -1065,7 +1103,16 @@ function lineChart(pts) {
 async function renderFriendsAsync() {
   const box = $('#friends'); if (!box) return;
   if (!store.remote) {
-    box.innerHTML = `<section class="panel"><h2 class="h2">Общая база не подключена</h2><p class="muted">Чтобы друзья видели рекорды друг друга, нужно один раз подключить бесплатную базу Firebase. Это делает тот, кто выкладывает сайт, по инструкции из файла «ИНСТРУКЦИЯ.md». Пока данные хранятся только на этом телефоне.</p></section>`;
+    box.innerHTML = `<section class="panel"><h2 class="h2">Нет связи с общей базой</h2>
+      <p class="muted">Приложение работает и без неё — данные хранятся на телефоне. Чтобы видеть друзей, нужно подключиться к Firebase.</p>
+      <button class="btn primary" data-act="connect">Подключить базу</button>
+      <p class="hint">Если не помогает — проверь интернет (Firebase иногда не открывается без VPN) и попробуй ещё раз.</p></section>`;
+    return;
+  }
+  if (store.remote?.needsTeam && !store.team) {
+    box.innerHTML = `<section class="panel"><h2 class="h2">Нужен код компании</h2>
+      <p class="muted">Ты ещё не ввёл код компании — без него не видно друзей.</p>
+      <button class="btn primary" data-act="team">Ввести код компании</button></section>`;
     return;
   }
   try {
@@ -1116,6 +1163,7 @@ function renderProfile() {
       <button class="row-btn" data-act="excel">${ic('list')}<span>Выгрузить в Excel<small>Весь журнал, рекорды, вес и замеры одним файлом</small></span>${ic('chev')}</button>
     </section>
     <section class="panel"><h2 class="h2">Настройки тренировок</h2>
+      ${store.remote?.needsTeam ? `<button class="row-btn" data-act="team">${ic('users')}<span>Код компании<small>${store.team ? esc(store.team) : 'не задан — друзей не видно'}</small></span>${ic('chev')}</button>` : ''}
       <button class="row-btn" data-act="gym">${ic('dumbbell')}<span>Мой зал<small>${gymText()}</small></span>${ic('chev')}</button>
       <button class="row-btn" data-act="expert">${ic('target')}<span>Режим для опытных<small>${U.profile.rir ? 'Вкл: оцениваешь повторы в запасе (0–4)' : 'Выкл: «легко / нормально / тяжело»'}</small></span><i class="sw ${U.profile.rir ? 'on' : ''}"></i></button>
     </section>
@@ -1303,6 +1351,10 @@ app.addEventListener('click', ev => {
     case 'editProfile': startOnboarding(0); break;
     case 'rebuild': if (confirmInline(t, 'Точно пересобрать? Нажми ещё раз')) { rebuildWeek(); save(); ui.tab = 'week'; renderMain(); toast('Неделя пересобрана, отметки сохранены'); } break;
     case 'rebuildRest': if (confirmInline(t, 'Пересобрать оставшиеся дни? Нажми ещё раз')) { rebuildRemaining(); save(); ui.tab = 'week'; renderMain(); toast('Оставшиеся дни пересобраны'); } break;
+    case 'closeSess': closeSession(ui.day); renderMain(); toast('Тренировка закрыта 💪'); break;
+    case 'reopen': reopenSession(ui.day); renderMain(); toast('Снова в зале'); break;
+    case 'connect': { const b = t; b.disabled = true; b.textContent = 'Подключаю…'; store.reconnect().then(ok => { renderMain(); toast(ok ? 'База подключена' : 'Не получилось. Проверь интернет.', 3600); }); break; }
+    case 'team': openTeam(); break;
     case 'logout': if (confirmInline(t, 'Нажми ещё раз, чтобы выйти')) { stopSubs(); if (chatWatch) { chatWatch(); chatWatch = null; } ui.unread = 0; ui.friends = null; ui.feed = null; ui.chat = null; ui.csub = null; store.logout().then(() => { U = null; renderLogin(); }); } break;
   }
 });

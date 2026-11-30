@@ -128,7 +128,7 @@ export const store = {
     else if (cfg && cfg.apiKey && cfg.projectId) {
       // если SDK Google не грузится (плохой интернет) — не висим на нём вечно
       const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('fb-timeout')), ms))]);
-      try { this.remote = await withTimeout(firebaseRemote(cfg, () => this.team), 6000); } catch (e) { this.remoteError = e; console.warn('Firebase недоступен', e); }
+      try { this.remote = await withTimeout(firebaseRemote(cfg, () => this.team), 20000); } catch (e) { this.remoteError = e; console.warn('Firebase недоступен', e); }
     }
     const ls = readLS();
     this.team = ls.team || '';
@@ -144,6 +144,17 @@ export const store = {
   },
 
   /* вход: если имя занято — проверяем PIN, иначе создаём профиль */
+  /* повторное подключение к базе: интернет мог появиться позже */
+  async reconnect() {
+    const cfg = window.FIREBASE_CONFIG;
+    if (!cfg?.apiKey || !cfg?.projectId) return false;
+    try {
+      this.remote = await firebaseRemote(cfg, () => this.team);
+      this.remoteError = null;
+      return true;
+    } catch (e) { this.remoteError = e; return false; }
+  },
+
   async login(name, pin, team) {
     const slug = slugify(name);
     if (this.remote?.needsTeam) {
