@@ -222,11 +222,12 @@ function healFactor(e) {
   return (t.areas || []).some(a => (e.flags || '').includes(fl[a]) || e.g === gr[a]) ? 0.85 : 1;
 }
 function ctxFor(e, slot) { const w = U.weeks[E.weekKey()]; return { exs: U.exs, brk: breakFactor(), deload: !!w?.deload, feel: wellFactor(), heal: healFactor(e), dbMax: U.profile.gym?.dbMax || 0, ...dayFat(e, slot) }; }
-/* усталость: сколько упражнений на эту же мышцу стоит раньше в этой тренировке и была ли она вчера */
+/* усталость: сколько упражнений на эту же мышцу уже сделано в этой тренировке и была ли она вчера */
 function dayFat(e, slot) {
   if (slot == null || !e || E.isBodyweight(e) || E.isTimed(e)) return { fat: 1 };
   const w = U.weeks[E.weekKey()]; const d = ui.day; const ids = w?.ex?.[d] || [];
-  const before = ids.slice(0, slot).filter((x, j) => E.exById[x]?.g === e.g && w.res?.[d]?.[j]?.st !== 'skip').length;
+  // считаем только то, что реально сделано сегодня (отметка «Сделал» / «Не всё»), а не то, что просто стоит в плане
+  const before = ids.filter((x, j) => j !== slot && E.exById[x]?.g === e.g && ['done', 'part'].includes(w.res?.[d]?.[j]?.st)).length;
   const dd = E.dateOfDay(w?.key || E.weekKey(), d); dd.setDate(dd.getDate() - 1); const y = E.ymd(dd);
   const yest = U.logs.some(l => l.d === y && l.st !== 'skip' && E.exById[l.ex]?.g === e.g);
   return { fat: E.fatigueK(before, yest), fatBefore: before, fatYest: yest };
