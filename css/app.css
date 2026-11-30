@@ -143,6 +143,7 @@ img { display: block; }
 .ex-body { padding: 16px 16px 16px; }
 .ex-name { font-size: 18px; font-weight: 650; line-height: 1.25; margin: 0 0 3px; }
 .ex-meta { color: var(--mute); font-size: 13px; margin: 0 0 14px; }
+.ex-zone { color: var(--lime); font-weight: 600; }
 .rx { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border-radius: 18px; overflow: hidden; margin-bottom: 14px; }
 .rx > div { background: var(--s2); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
 .rx b { font: 700 22px/1.1 var(--display); letter-spacing: -.02em; white-space: nowrap; }

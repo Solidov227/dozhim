@@ -17,6 +17,45 @@ export async function pinHash(slug, pin) {
 function readLS() { try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch { return {}; } }
 function writeLS(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch (e) { console.warn('localStorage', e); } }
 
+/* Слияние с копией из общей базы: два устройства под одним именем не должны затирать друг друга.
+   Свои (более свежие) записи главнее; чужие добавляем — журнал, недели, подходы, замеры. */
+function mergeInto(remote, local) {
+  if (!remote) return local;
+  const key = l => `${l.d}|${l.wk}|${l.day}|${l.slot}|${l.ex}|${l.t || 0}`;
+  if (Array.isArray(remote.logs) && remote.logs.length) {
+    const m = new Map();
+    for (const l of remote.logs) m.set(key(l), l);
+    for (const l of local.logs || []) m.set(key(l), l);
+    local.logs = [...m.values()].sort((a, b) => (a.d || '').localeCompare(b.d || '') || (a.t || 0) - (b.t || 0));
+  }
+  if (remote.weeks) {
+    const weeks = { ...remote.weeks };
+    for (const [k, w] of Object.entries(local.weeks || {})) {
+      const rw = weeks[k]; if (!rw) { weeks[k] = w; continue; }
+      const res = { ...(rw.res || {}) };
+      for (const [d, o] of Object.entries(w.res || {})) res[d] = { ...(res[d] || {}), ...o };
+      weeks[k] = { ...rw, ...w, res };
+    }
+    local.weeks = weeks;
+  }
+  if (remote.exs) {
+    const exs = { ...remote.exs };
+    for (const [id, s] of Object.entries(local.exs || {})) {
+      const r = exs[id];
+      if (!r) { exs[id] = s; continue; }
+      const best = Math.max(r.best || 0, s.best || 0);
+      exs[id] = (s.n || 0) >= (r.n || 0) ? { ...r, ...s, best } : { ...s, ...r, best };
+    }
+    local.exs = exs;
+  }
+  if (remote.body) { const m = new Map(); for (const b of [...remote.body, ...(local.body || [])]) m.set(b.d, b); local.body = [...m.values()].sort((a, b) => a.d.localeCompare(b.d)); }
+  if (remote.meas) { const m = new Map(); for (const x of [...remote.meas, ...(local.meas || [])]) m.set(x.id || x.d, x); local.meas = [...m.values()]; }
+  if (remote.ach) local.ach = { ...remote.ach, ...(local.ach || {}) };
+  if (remote.goals) { const m = new Map(); for (const g of [...remote.goals, ...(local.goals || [])]) m.set(g.id, { ...(m.get(g.id) || {}), ...g }); local.goals = [...m.values()]; }
+  if (remote.custom) local.custom = { ...remote.custom, ...(local.custom || {}) };
+  return local;
+}
+
 /* ---------- удалённые адаптеры ---------- */
 async function firebaseRemote(cfg, getTeam) {
   const [{ initializeApp }, fs] = await Promise.all([import(SDK + 'firebase-app.js'), import(SDK + 'firebase-firestore.js')]);
@@ -118,7 +157,10 @@ export const store = {
       try { u = await this.remote.get(slug); }
       catch (e) {
         if (e && e.code === 'permission-denied') throw new Error('Неверный код компании');
-        throw new Error('Нет связи с базой. Проверь интернет и попробуй ещё раз.');
+        // связи нет, но на этом телефоне копия уже была — пускаем офлайн, отправим позже
+        u = readLS().users?.[slug] || null;
+        if (!u) throw new Error('Нет связи с базой. Проверь интернет и попробуй ещё раз.');
+        this._offline = true;
       }
     }
     if (!u && !this.remote) u = readLS().users?.[slug] || null;
@@ -133,7 +175,7 @@ export const store = {
 
   async logout() { await this.flush(); const ls = readLS(); delete ls.me; writeLS(ls); this.me = null; this.user = null; },
   // отправить отложенные изменения прямо сейчас (выход, сворачивание приложения)
-  async flush() { if (this._pending) { clearTimeout(this._t); await this._pending(); } },
+  async flush() { clearTimeout(this._t); if (this._inflight) { try { await this._inflight; } catch { } } if (this._pending) { const p = this._pending; this._pending = null; await p(); } },
 
   _saveLocal() { const ls = readLS(); ls.users = ls.users || {}; ls.users[this.me] = this.user; ls.me = this.me; if (this.team) ls.team = this.team; writeLS(ls); },
 
@@ -144,21 +186,32 @@ export const store = {
     if (!this.remote) return;
     clearTimeout(this._t);
     const push = async () => {
-      try { await this.remote.put(this.me, this.user, this.publicView()); this.onSync && this.onSync(true); }
+      try {
+        // если на сервере копия новее нашей последней отправки — второе устройство что-то записало: сливаем
+        if (this.remote.get) {
+          const r = await this.remote.get(this.me).catch(() => null);
+          if (r && (r.updatedAt || 0) > (this._lastPushAt || 0)) { mergeInto(r, this.user); this._saveLocal(); }
+        }
+        await this.remote.put(this.me, this.user, this.publicView());
+        this._lastPushAt = this.user.updatedAt;
+        this.onSync && this.onSync(true);
+      }
       catch (e) { console.warn('push', e); this.onSync && this.onSync(false); }
     };
-    this._pending = async () => { this._pending = null; await push(); };
+    this._pending = async () => { this._pending = null; const p = push(); this._inflight = p; try { await p; } finally { this._inflight = null; } };
     if (now) this._pending(); else this._t = setTimeout(() => this._pending && this._pending(), 1200);
   },
 
   /* то, что видят друзья */
   publicView() {
     const u = this.user; const recs = {};
+    // сравниваем подходы по расчётному максимуму, а не «сначала вес»: 95×10 сильнее 100×5
+    const val = (w, r) => (w > 0 && r > 0 && r <= 12) ? w * (1 + r / 30) : (r || 0);
     for (const l of u.logs || []) {
       if (l.st === 'skip') continue;
       for (const [w, r] of l.s || []) {
         const cur = recs[l.ex];
-        if (!cur || w > cur.w || (w === cur.w && r > cur.r)) recs[l.ex] = { w, r, d: l.d };
+        if (!cur || val(w, r) > val(cur.w, cur.r)) recs[l.ex] = { w, r, d: l.d };
       }
     }
     const recent = (u.logs || []).filter(l => l.st !== 'skip').slice(-60);

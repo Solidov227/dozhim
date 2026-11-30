@@ -168,8 +168,8 @@ export function tierOf(s) {
   if (!(s > 0)) return null;
   const i = Math.max(0, Math.min(4, Math.floor(s) - 1));
   if (s >= 5) return { i: 4, name: TIERS[4], pct: 100, next: null, s };
-  // ниже порога «Новичок» тоже Новичок: шкала 0–2
-  const pct = s < 2 ? Math.round(s / 2 * 100) : Math.round((s - Math.floor(s)) * 100);
+  // процент пути до следующего порога: 1 — ровно «Новичок», 2 — «Начинающий» и т.д.
+  const pct = Math.round((s - Math.floor(s)) * 100);
   return { i, name: TIERS[i], pct: Math.min(99, pct), next: TIERS[i + 1], s };
 }
 

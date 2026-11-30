@@ -208,6 +208,26 @@ function ensureWeek() {
   return U.weeks[wk];
 }
 function exState(id) { return U.exs[id]; }
+/* Пересобрали неделю (травма, зал, план) — не теряем уже отмеченные упражнения:
+   переносим отметки по id упражнения, а не по номеру слота. */
+function rebaseWeek(old) {
+  const nw = ensureWeek(); if (!old) return nw;
+  for (const d of Object.keys(old.ex || {})) {
+    const om = {}; (old.ex[d] || []).forEach((id, i) => { if (om[id] == null) om[id] = i; });
+    const res = old.res?.[d] || {};
+    (nw.ex[d] || []).forEach((id, i) => {
+      const oi = om[id]; if (oi == null || !res[oi]) return;
+      nw.res[d] = nw.res[d] || {}; nw.res[d][i] = res[oi];
+    });
+  }
+  save();
+  return nw;
+}
+function rebuildWeek() {
+  const old = U.weeks[E.weekKey()];
+  delete U.weeks[E.weekKey()];
+  return rebaseWeek(old);
+}
 function breakFactor() {
   const t = E.today(); const ds = U.logs.filter(l => l.st !== 'skip').map(l => l.d);
   if (!ds.length || ds.includes(t)) return 1;
@@ -249,7 +269,7 @@ function schemePlan(rx, e) {
   return Array.from({ length: n }, () => [w || 0, rx.target]);
 }
 function weightLabel(e) {
-  if (e.eq === 'db' || e.eq === 'kb') return 'в каждой руке';
+  if (e.eq === 'db' || e.eq === 'kb') return E.liftMult(e) === 2 ? 'в каждой руке' : 'вес снаряда';
   if (E.isPlatform(e)) { const pl = U.notes?.[e.id]?.plat; return pl ? `только блины (+${E.fmtW(pl)} кг платформа)` : 'только блины'; }
   if (e.eq === 'bb' || e.eq === 'ez') return 'вес с грифом';
   if (e.eq === 'mc' || e.eq === 'cb') return 'по цифрам тренажёра';
@@ -259,7 +279,7 @@ function estMinutes(ids) {
   let m = 10; for (const id of ids) { const e = E.exById[id]; if (!e) continue; const rx = E.prescription(U.profile, e, U.exs[id], ctxFor(e)); m += rx.sets * (45 + rx.rest) / 60 + 1; } return Math.round(m);
 }
 const fmtDur = m => m >= 60 ? `${Math.floor(m / 60)} ч${m % 60 ? ' ' + (m % 60) + ' мин' : ''}` : `${m} мин`;
-function dayDone(w, d) { const ex = w.ex[d] || []; const r = w.res[d] || {}; return ex.length > 0 && ex.every((_, i) => r[i]); }
+function dayDone(w, d) { const ex = w.ex[d] || []; const r = w.res[d] || {}; return ex.length > 0 && ex.every((_, i) => r[i] && r[i].st !== 'skip'); }
 
 function renderWeek() {
   const w = ensureWeek(); const d = ui.day; const today = E.dayIdx();
@@ -334,6 +354,7 @@ function warmCard(w, d) {
 
 function exCard(id, i, r, pinned, ss = '') {
   const e = E.exById[id]; const rx = rxFor(id, i);
+  const zone = E.zoneOf(e);
   const bw = rx.bw || rx.time; const note = U.notes?.[id]?.text;
   const fav = (U.profile.fav || []).includes(id);
   const weightHtml = bw ? `<div class="rx-w"><b>${rx.time ? 'Планка' : 'Свой вес'}</b><small>${rx.time ? 'время' : 'можно добавить вес'}</small></div>`
@@ -346,11 +367,11 @@ function exCard(id, i, r, pinned, ss = '') {
     <button class="ex-media" data-act="info" aria-label="Как делать">${mediaFrames(e)}<span class="ex-group">${E.GROUPS[e.g]}</span>${e.custom ? '<span class="ex-tag own">Своё</span>' : ''}${pinned ? '<span class="ex-tag goal">Цель</span>' : ''}${fav ? '<span class="ex-fav">⭐</span>' : ''}</button>
     <div class="ex-body">
       <h3 class="ex-name">${esc(e.name)}</h3>
-      <p class="ex-meta">${E.EQUIP[e.eq]}${e.mech === 'c' && e.g !== 'abs' ? ', базовое' : ''}${TIPS[id] ? ' · <button class="link" data-act="info">как делать</button>' : ''}</p>
+      <p class="ex-meta">${E.EQUIP[e.eq]}${zone ? ` · <span class="ex-zone">${esc(zone.t)}</span>` : ''}${e.mech === 'c' && e.g !== 'abs' ? ', базовое' : ''}${TIPS[id] ? ' · <button class="link" data-act="info">как делать</button>' : ''}</p>
       ${note ? `<p class="ex-note">${ic('note')} ${esc(note)}</p>` : ''}
-      <div class="rx"><div class="rx-s"><b>${rx.sets}<i>×</i>${E.repsText(rx)}</b><small>${rx.time ? 'подходы × время' : rx.dp ? `подходы × повторы (диапазон ${rx.lo}–${rx.hi})` : 'подходы × повторы'}</small></div>${weightHtml}</div>
+      <div class="rx"><div class="rx-s"><b>${rx.scheme === 'drop' ? rx.sets + 2 : rx.sets}<i>×</i>${E.repsText(rx)}</b><small>${rx.time ? 'подходы × время' : rx.dp ? `подходы × повторы (диапазон ${rx.lo}–${rx.hi})` : 'подходы × повторы'}</small></div>${weightHtml}</div>
       ${schemeHtml}
-      ${!r && e.eq === 'bb' && rx.w > 20 ? `<button class="link plates-btn" data-act="plates">Какие блины вешать?</button>` : ''}
+      ${!r && (e.eq === 'bb' || E.isPlatform(e)) && rx.w > 10 ? `<button class="link plates-btn" data-act="plates">Какие блины вешать?</button>` : ''}
       ${!r && rx.first && !bw ? `<div class="first-box"><p class="first">${rx.transfer ? 'Первый раз: вес посчитан по твоим похожим упражнениям.' : 'Первый раз: вес примерный.'} Найди свой точно — пройди тест или впиши вес, который знаешь.</p>
         <div class="first-tools"><button class="btn soft sm" data-act="test">${ic('ladder')} Тест</button><button class="btn ghost sm" data-act="known">Знаю свой вес</button></div></div>` : ''}
       ${!r && !bw && rx.fat < 1 ? `<p class="first fat">${ic('flame')} ${rx.ctx.fatBefore ? `${E.GROUP_SHORT[e.g]} уже ${rx.ctx.fatBefore === 1 ? 'работали' : 'работали дважды'} в этой тренировке` : `${E.GROUP_SHORT[e.g]} — вчера`}${rx.ctx.fatBefore && rx.ctx.fatYest ? ' и вчера' : ''}: вес на ${Math.round((1 - rx.fat) * 100)}% меньше, это учтено.</p>` : ''}
@@ -401,8 +422,10 @@ function openLog(slot, mode, opt = {}) {
   const prev = w.res[d]?.[slot]; const rx = rxFor(id, slot);
   const bw = rx.bw || rx.time;
   const test = opt.test || prev?.test || null; // пробные подходы из теста — сохраняем вместе с рабочими
-  // сразу после теста мышцы уже поработали — рабочие подходы на ~7% легче (это учтётся в расчётах)
-  const rows = prev?.s?.length ? prev.s : opt.sets ? rx.plan.slice(0, opt.sets).map(([pw, pr]) => [opt.test ? E.roundW(pw * 0.93, e.eq) : pw, pr]) : rx.plan;
+  // сразу после теста мышцы уже поработали — рабочие подходы на ~7% легче (это учтётся в расчётах),
+  // а вес берём из результата теста, пока он не сохранён в состояние упражнения
+  const tr = opt.test?.length ? E.testResult(U.profile, e, opt.test, rx, rx.fat) : null;
+  const rows = prev?.s?.length ? prev.s : opt.sets ? Array.from({ length: opt.sets }, () => [tr ? tr.w : rx.w, rx.target]) : rx.plan;
   let feel = prev?.f || 'ok'; let rir = prev?.rir ?? 2; const expert = !!U.profile.rir; let st = mode === 'edit' ? (prev?.st === 'part' ? 'part' : 'done') : mode;
   const rowHtml = (s, k) => `<div class="set" data-k="${k}"><span class="set-n">${k + 1}</span>
       ${bw && !s[0] ? `<span class="set-bw">${rx.time ? '' : 'свой вес'}</span>` : `<div class="step" data-f="w"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="decimal" value="${E.fmtW(s[0])}"><button type="button" data-d="1">${ic('plus')}</button><small>кг</small></div>`}
@@ -475,7 +498,10 @@ function commitResult(slot, r) {
   const before = old ? old.prev : (U.exs[id] ? { ...U.exs[id] } : null);
   if (before) U.exs[id] = { ...before }; else delete U.exs[id];
   const rxNow = rxFor(id, slot); if (r.test) rxNow.fat = (rxNow.fat || 1) * 0.93;
-  U.exs[id] = E.applyResult(U.exs[id], e, r.s.map(([w, n]) => ({ w, r: n })), r.st, r.f, rxNow);
+  // тест применяем только сейчас, при сохранении: прерванный тест не переписывает веса
+  if (r.test?.length) { const tr = E.testResult(U.profile, e, r.test, rxNow, rxNow.fat); if (tr) U.exs[id] = E.seedState(U.exs[id], e, tr.e1rm, rxNow); }
+  U.exs[id] = E.applyResult(U.exs[id], e, r.s.map(([w, n]) => ({ w, r: n })), r.st, r.f, rxNow, r.rir);
+  if (U.testDraft) delete U.testDraft[id];
   if (U.exs[id].note === 'floor') { U.profile.tooHeavy = { ...(U.profile.tooHeavy || {}), [id]: E.today() }; } // 8 недель не подбираем
   if (U.exs[id].note === 'ceil') { U.profile.outgrown = { ...(U.profile.outgrown || {}), [id]: E.today() }; }
   if (w.deload && before) { const k = U.exs[id]; Object.assign(k, { w: before.w, reps: before.reps, fails: before.fails, bonus: before.bonus }); delete k.note; } // в разгрузку не прогрессируем
@@ -531,8 +557,13 @@ function openWeightSheet() {
 const FEEL_T = { easy: 'легко', ok: 'нормально', hard: 'тяжело' };
 function openTest(slot) {
   const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const e = E.exById[id]; if (!e) return;
-  const rx = rxFor(id, slot); const steps = [];
-  let cur = { w: E.testStart(U.profile, e, U.exs[id], { exs: U.exs, fat: rx.fat }), r: E.TEST_REPS }; let res = null;
+  const rx = rxFor(id, slot);
+  // черновик теста: закрыл экран на середине — при возврате продолжим с того же места
+  const draft = U.testDraft?.[id] && Date.now() - (U.testDraft[id].at || 0) < 12 * 3600e3 ? U.testDraft[id] : null;
+  const steps = draft?.steps ? draft.steps.map(x => ({ ...x })) : [];
+  let cur = draft?.cur ? { ...draft.cur } : { w: E.testStart(U.profile, e, U.exs[id], { exs: U.exs, fat: rx.fat }), r: E.TEST_REPS };
+  let res = draft?.res || null;
+  const keep = () => { U.testDraft = U.testDraft || {}; U.testDraft[id] = { steps: steps.map(x => ({ ...x })), cur: { ...cur }, res: res ? { ...res } : null, at: Date.now() }; save(); };
   const step = v => e.eq === 'db' ? (v < 10 ? 1 : 2) : e.eq === 'kb' ? 4 : 2.5;
   const el = openSheet('<div id="testBox"></div>', 'tall');
   const box = $('#testBox', el);
@@ -561,23 +592,24 @@ function openTest(slot) {
         ${steps.length ? '<button class="link test-back" data-undo1>Отменить последний подход</button>' : ''}`}`;
   };
   const read = () => { const v = $('[data-f="w"] input', box), r = $('[data-f="r"] input', box); cur = { w: parseFloat(v.value.replace(',', '.')) || 0, r: parseInt(r.value) || 0 }; };
-  const finish = () => { res = E.testResult(U.profile, e, steps, rx, rx.fat); if (res) { U.exs[id] = E.seedState(U.exs[id], e, res.e1rm, rx); save(); } draw(); };
+  const finish = () => { res = E.testResult(U.profile, e, steps, rx, rx.fat); keep(); draw(); };
   box.addEventListener('click', ev => {
     const b = ev.target.closest('button'); if (!b) return;
-    if (b.dataset.d) { const f = b.parentElement.dataset.f; read(); if (f === 'w') cur.w = Math.max(0, Math.round((cur.w + +b.dataset.d * step(cur.w)) * 10) / 10); else cur.r = Math.max(1, cur.r + +b.dataset.d); draw(); return; }
+    if (b.dataset.d) { const f = b.parentElement.dataset.f; read(); if (f === 'w') cur.w = Math.max(0, Math.round((cur.w + +b.dataset.d * step(cur.w)) * 10) / 10); else cur.r = Math.max(1, cur.r + +b.dataset.d); keep(); draw(); return; }
     if (b.dataset.tf) {
       read(); if (!(cur.r > 0)) return toast('Впиши, сколько раз получилось');
       const f = cur.r < E.TEST_REPS - 1 ? 'hard' : b.dataset.tf; // не дотянул до 7 — это уже «тяжело»
       steps.push({ w: cur.w, r: cur.r, f });
       const next = E.testNext(U.profile, e, steps);
-      if (next == null) finish(); else { cur = { w: next, r: E.TEST_REPS }; draw(); }
+      if (next == null) finish(); else { cur = { w: next, r: E.TEST_REPS }; keep(); draw(); }
       return;
     }
-    if (b.dataset.undo1 !== undefined) { cur = steps.pop(); delete cur.f; draw(); return; }
-    if (b.dataset.back1 !== undefined) { cur = steps.pop(); delete cur.f; res = null; draw(); return; }
-    if (b.dataset.work !== undefined) { closeSheet(); setTimeout(() => openLog(slot, 'done', { test: steps, sets: 2 }), 260); return; }
+    if (b.dataset.undo1 !== undefined) { cur = steps.pop(); delete cur.f; keep(); draw(); return; }
+    if (b.dataset.back1 !== undefined) { cur = steps.pop(); delete cur.f; res = null; keep(); draw(); return; }
+    if (b.dataset.work !== undefined) { keep(); closeSheet(); setTimeout(() => openLog(slot, 'done', { test: steps, sets: 2 }), 260); return; }
     if (b.dataset.only !== undefined) { closeSheet(); commitResult(slot, { st: 'done', s: [], f: 'hard', test: steps }); renderMain(); toast(`Записал тест. В следующий раз ${E.fmtW(rxFor(id, slot).w)} кг × ${rx.target}.`); }
   });
+  keep();
   draw();
 }
 /* «Знаю свой вес» — сразу настраиваем упражнение под человека */
@@ -640,6 +672,7 @@ function openInfo(id, slot = null) {
     <div class="info-frames ${e.custom && (e.photos || []).length < 2 ? 'one' : ''}">${img(id, 0)}${img(id, 1)}${e.custom ? img(id, 2) : ''}</div>
     ${e.custom ? `<p class="muted small">Своё упражнение${e.by && e.by !== store.me ? ' друга' : ''}.</p>` : '<p class="muted small">Слева — старт, справа — конечная точка движения.</p>'}
     ${e.g ? `<div class="kv"><span>Мышцы</span><b>${[E.GROUPS[e.g], ...e.sec.map(g => E.GROUPS[g])].filter(Boolean).join(', ')}</b></div>
+    ${E.zoneOf(e) ? `<div class="kv"><span>Зона</span><b>${esc(E.zoneOf(e).t)}</b></div>` : ''}
     <div class="kv"><span>Инвентарь</span><b>${E.EQUIP[e.eq]}</b></div>` : ''}
     ${st?.e1rm ? `<div class="kv"><span>Твой расчётный максимум</span><b>${E.fmtW(st.e1rm)} кг на 1 раз</b></div>` : ''}
     ${e.g ? techHtml(e) : ''}
@@ -700,7 +733,7 @@ function openMove() {
     <p class="hint">Если в выбранный день уже есть тренировка, дни поменяются местами. Перенос действует только на эту неделю.</p>`);
   el.querySelector('.days-pick').addEventListener('click', ev => {
     const b = ev.target.closest('button[data-to]'); if (!b) return; const to = +b.dataset.to;
-    for (const k of ['plan', 'ex', 'repl', 'res', 'titles', 'pins', 'warm']) { w[k] = w[k] || {}; const a = w[k][d], c = w[k][to]; if (c === undefined) delete w[k][d]; else w[k][d] = c; if (a === undefined) delete w[k][to]; else w[k][to] = a; }
+    for (const k of ['plan', 'ex', 'repl', 'res', 'titles', 'pins', 'warm', 'ss', 'posted']) { w[k] = w[k] || {}; const a = w[k][d], c = w[k][to]; if (c === undefined) delete w[k][d]; else w[k][d] = c; if (a === undefined) delete w[k][to]; else w[k][to] = a; }
     const keys = ['plan', 'ex']; keys.forEach(k => { for (const x of [d, to]) if (w[k][x] == null) delete w[k][x]; });
     U.logs.forEach(l => { if (l.wk === w.key) { if (l.day === d) l.day = to; else if (l.day === to) l.day = d; } });
     save(); closeSheet(); ui.day = to; renderMain();
@@ -1010,7 +1043,7 @@ app.addEventListener('click', ev => {
     case 'deloadOff': w.deload = false; w.deloadAsk = false; save(); renderMain(); break;
     case 'wNo': U.wAsk = E.today().slice(0, 7); save(); renderMain(); break;
     case 'wAsk': openWeightSheet(); break;
-    case 'injOff': U.profile.tmpInj = { ...U.profile.tmpInj, until: E.ymd(new Date(Date.now() - 864e5)) }; delete U.weeks[E.weekKey()]; ensureWeek(); save(); renderMain(); toast('Отлично! Первые две недели веса на это место будут чуть ниже'); break;
+    case 'injOff': U.profile.tmpInj = { ...U.profile.tmpInj, until: E.ymd(new Date(Date.now() - 864e5)) }; rebuildWeek(); save(); renderMain(); toast('Отлично! Первые две недели веса на это место будут чуть ниже'); break;
     case 'gym': openGym(); break;
     case 'pause': openPause(); break;
     case 'idxHelp': openIdxHelp(); break;
@@ -1027,11 +1060,11 @@ app.addEventListener('click', ev => {
     case 'toggle': t.closest('.hcard').classList.toggle('open'); break;
     case 'hdone': { const id = t.closest('.hcard').dataset.h; const d = E.today(); U.home[d] = U.home[d] || {}; U.home[d][id] = !U.home[d][id]; save(); renderMain(); $(`.hcard[data-h="${id}"]`)?.classList.add('open'); break; }
     case 'editProfile': startOnboarding(0); break;
-    case 'rebuild': if (confirmInline(t, 'Точно пересобрать? Нажми ещё раз')) { delete U.weeks[E.weekKey()]; ensureWeek(); save(); ui.tab = 'week'; renderMain(); toast('Неделя пересобрана'); } break;
+    case 'rebuild': if (confirmInline(t, 'Точно пересобрать? Нажми ещё раз')) { rebuildWeek(); save(); ui.tab = 'week'; renderMain(); toast('Неделя пересобрана, отметки сохранены'); } break;
     case 'logout': if (confirmInline(t, 'Нажми ещё раз, чтобы выйти')) { stopSubs(); if (chatWatch) { chatWatch(); chatWatch = null; } ui.unread = 0; ui.friends = null; ui.feed = null; ui.chat = null; ui.csub = null; store.logout().then(() => { U = null; renderLogin(); }); } break;
   }
 });
-function confirmInline(btn, txt) { if (btn.dataset.armed) return true; btn.dataset.armed = 1; const o = btn.textContent; btn.textContent = txt; setTimeout(() => { delete btn.dataset.armed; btn.textContent = o; }, 3000); return false; }
+function confirmInline(btn, txt) { if (btn.dataset.armed) return true; btn.dataset.armed = 1; const o = btn.innerHTML; btn.innerHTML = esc(txt); setTimeout(() => { delete btn.dataset.armed; btn.innerHTML = o; }, 3000); return false; }
 app.addEventListener('submit', ev => {
   if (ev.target.dataset.cform !== undefined) {
     ev.preventDefault(); const inp = ev.target.querySelector('input'); const text = inp.value.trim(); if (!text) return;
@@ -1128,7 +1161,7 @@ function openPicker({ mode, cb, title }) {
   const list = $('.plist', el);
   const draw = () => {
     const items = E.searchExercises(q, group, mine);
-    list.innerHTML = items.length ? items.map(e => `<button class="prow" data-id="${esc(e.id)}">${img(e.id, 0)}<span>${esc(e.name)}<small>${E.GROUP_SHORT[e.g] || ''}, ${E.EQUIP[e.eq] || ''}${e.custom ? ' · своё' : ''}</small></span>${ic('plus')}</button>`).join('')
+    list.innerHTML = items.length ? items.map(e => `<button class="prow" data-id="${esc(e.id)}">${img(e.id, 0)}<span>${esc(e.name)}<small>${E.GROUP_SHORT[e.g] || ''}${E.zoneOf(e) ? ' · ' + esc(E.zoneOf(e).t) : ''}, ${E.EQUIP[e.eq] || ''}${e.custom ? ' · своё' : ''}</small></span>${ic('plus')}</button>`).join('')
       : '<p class="muted">Ничего не нашлось. Создай своё упражнение — кнопка выше.</p>';
     hydrateMedia(list);
   };
@@ -1260,8 +1293,8 @@ function openPlanMode() {
     if (mode === 'fixed' && ids.length !== 1) return toast('Выбери план');
     if (mode === 'alt' && ids.length !== 2) return toast('Выбери два плана');
     p.planMode = mode; p.planIds = ids; p.dayGroups = dg;
-    if (now) delete U.weeks[E.weekKey()];
-    ensureWeek(); save(); closeSheet(); if (now) ui.tab = 'week'; renderMain(); toast(now ? 'Неделя пересобрана' : 'Начнёт работать со следующей недели');
+    if (now) rebuildWeek();
+    ensureWeek(); save(); closeSheet(); if (now) ui.tab = 'week'; renderMain(); toast(now ? 'Неделя пересобрана, отметки сохранены' : 'Начнёт работать со следующей недели');
   };
   $('#pmsave', el).addEventListener('click', () => apply(true));
   $('#pmnext', el).addEventListener('click', () => apply(false));
@@ -1278,7 +1311,7 @@ function planModeText() {
 const GOAL_T = { lift: 'Вес в упражнении', body: 'Вес тела', count: 'Тренировки' };
 function goalFor(id) { return (U.goals || []).some(g => g.type === 'lift' && g.ex === id && !g.doneAt); }
 function bestLift(id) {
-  let b = 0; for (const l of U.logs) if (l.ex === id && l.st !== 'skip') for (const [w, r] of l.s || []) if (w > 0) b = Math.max(b, r <= 1 ? w : E.epley(w, r)); return Math.round(b * 10) / 10;
+  let b = 0; for (const l of U.logs) if (l.ex === id && l.st !== 'skip') for (const [w, r] of l.s || []) if (w > 0 && r > 0 && r <= S.MAX_REPS) b = Math.max(b, E.epley(w, r)); return Math.round(b * 10) / 10;
 }
 function workoutDates(from) { return [...new Set(U.logs.filter(l => l.st !== 'skip' && (!from || l.d >= from)).map(l => l.d))]; }
 function goalNow(g) {
@@ -1412,10 +1445,14 @@ function setKg(l, w) { const e = E.exById[l.ex]; if (!w) return 0; return (w + (
 function dayTonnage(d) { let t = 0; for (const l of U.logs) if (l.d === d && l.st !== 'skip') for (const [w, r] of l.s || []) t += setKg(l, w) * (r || 0); return Math.round(t); }
 function monthKey(d = new Date()) { return E.ymd(d).slice(0, 7); }
 function progressPct(mk) {
-  // средний рост лучшего результата в упражнениях за месяц mk относительно всего, что было до него
+  // средний рост лучшего результата в упражнениях за месяц mk относительно всего, что было до него.
+  // Всё в килограммах: у упражнений со своим весом считаем вес тела + отягощение, иначе повторы
+  // вроде 12 → 20 (+67%) перекрывали бы настоящий прогресс в жиме (+3%).
+  const bw = +U.profile?.weight || 75;
+  const val = (w, r) => { if (!(r > 0) || r > S.MAX_REPS) return 0; return w > 0 ? E.epley(w, r) : S.e1rm(bw, r); };
   const before = {}, inM = {};
   for (const l of U.logs) { if (l.st === 'skip') continue; const m = l.d.slice(0, 7); const e = E.exById[l.ex]; if (!e) continue;
-    for (const [w, r] of l.s || []) { const v = w > 0 ? E.epley(w, r) : r; if (m < mk) before[l.ex] = Math.max(before[l.ex] || 0, v); else if (m === mk) inM[l.ex] = Math.max(inM[l.ex] || 0, v); } }
+    for (const [w, r] of l.s || []) { const v = val(w, r); if (!(v > 0)) continue; if (m < mk) before[l.ex] = Math.max(before[l.ex] || 0, v); else if (m === mk) inM[l.ex] = Math.max(inM[l.ex] || 0, v); } }
   const rs = Object.keys(inM).filter(id => before[id] > 0).map(id => inM[id] / before[id] - 1);
   return rs.length ? Math.round(rs.reduce((a, b) => a + b, 0) / rs.length * 1000) / 10 : 0;
 }
@@ -1752,16 +1789,17 @@ function watchChat() {
    БОЛЬШОЕ ОБНОВЛЕНИЕ: блины, самочувствие, травма, мой зал, салют
    ===================================================================== */
 function openPlates(id) {
-  const e = E.exById[id]; const rx = rxFor(id); let total = rx.w; let bar = U.notes?.bar || 20;
-  const el = openSheet(`<h2 class="sheet-title">Блины на гриф</h2>
-    <div class="dur"><label class="field"><span>Вес на штанге, кг</span><input id="plT" inputmode="decimal" value="${E.fmtW(total)}"></label><label class="field"><span>Гриф, кг</span><input id="plB" inputmode="decimal" value="${bar}"></label></div>
-    <div id="plOut"></div><p class="hint">Набор блинов: 25, 20, 15, 10, 5, 2,5 и 1,25 кг. Олимпийский гриф весит 20 кг, женский — 15 кг.</p>`);
+  const e = E.exById[id]; const rx = rxFor(id); const plat = E.isPlatform(e);
+  let total = rx.w; let bar = plat ? 0 : (U.notes?.bar || 20);
+  const el = openSheet(`<h2 class="sheet-title">${plat ? 'Блины на тренажёр' : 'Блины на гриф'}</h2>
+    <div class="dur"><label class="field"><span>${plat ? 'Всего блинов, кг' : 'Вес на штанге, кг'}</span><input id="plT" inputmode="decimal" value="${E.fmtW(total)}"></label><label class="field"><span>${plat ? 'Свой вес платформы, кг' : 'Гриф, кг'}</span><input id="plB" inputmode="decimal" value="${bar}"></label></div>
+    <div id="plOut"></div><p class="hint">${plat ? 'Вписывай только блины: платформа и каретка в расчёт не входят. Набор: 25, 20, 15, 10, 5, 2,5 и 1,25 кг.' : 'Набор блинов: 25, 20, 15, 10, 5, 2,5 и 1,25 кг. Олимпийский гриф весит 20 кг, женский — 15 кг.'}</p>`);
   const draw = () => {
-    total = parseFloat($('#plT', el).value.replace(',', '.')) || 0; bar = parseFloat($('#plB', el).value.replace(',', '.')) || 20;
+    total = parseFloat($('#plT', el).value.replace(',', '.')) || 0; bar = parseFloat($('#plB', el).value.replace(',', '.')) || 0;
     const r = E.plates(total, bar);
     $('#plOut', el).innerHTML = total <= bar ? '<p class="muted">Только гриф, без блинов.</p>' : `<p class="sub">На каждую сторону</p><div class="plates">${r.per.map(p => `<span class="pl pl${String(p).replace('.', '_')}">${E.fmtW(p)}</span>`).join('')}</div>${r.left > 0 ? `<p class="hint">Точно не собрать: не хватает ${E.fmtW(r.left * 2)} кг.</p>` : ''}`;
   };
-  el.addEventListener('input', () => { draw(); U.notes = U.notes || {}; U.notes.bar = bar; save(); }); draw();
+  el.addEventListener('input', () => { draw(); if (!plat) { U.notes = U.notes || {}; U.notes.bar = bar; save(); } }); draw();
 }
 function openWell() {
   const t = E.today(); const x = U.well?.[t] || {}; let sleep = x.sleep || 'ok', mood = x.mood || 'ok'; const pain = new Set(x.pain || []); let weeks = 1;
@@ -1811,7 +1849,7 @@ function openGym() {
     <button class="btn primary big" id="gymSave">Сохранить и пересобрать неделю</button>
     <button class="btn ghost" id="gymNext">Сохранить, начать со следующей недели</button>`, 'tall');
   el.querySelector('.gym').addEventListener('click', ev => { const b = ev.target.closest('[data-g]'); if (!b) return; const k = b.dataset.g; g[k] = g[k] === false ? true : false; b.querySelector('.sw').classList.toggle('on', g[k] !== false); });
-  const go = now => { const m = parseInt($('#dbMax', el).value); g.dbMax = m > 0 ? m : 0; U.profile.gym = g; if (now) { delete U.weeks[E.weekKey()]; ensureWeek(); } save(); closeSheet(); renderMain(); toast(now ? 'Неделя пересобрана под твой зал' : 'Сохранил. Со следующей недели — под твой зал'); };
+  const go = now => { const m = parseInt($('#dbMax', el).value); g.dbMax = m > 0 ? m : 0; U.profile.gym = g; if (now) { rebuildWeek(); } save(); closeSheet(); renderMain(); toast(now ? 'Неделя пересобрана под твой зал, отметки сохранены' : 'Сохранил. Со следующей недели — под твой зал'); };
   $('#gymSave', el).addEventListener('click', () => go(true)); $('#gymNext', el).addEventListener('click', () => go(false));
 }
 /* салют за рекорд */
@@ -1957,13 +1995,15 @@ function musclePanel() {
 /* ---- я месяц назад и сейчас ---- */
 function monthAgoPanel() {
   const t = Date.now(); const now = {}, then = {}, cnt = {};
+  const bw = +U.profile?.weight || 75;
+  const val = (w, r) => { if (!(r > 0) || r > S.MAX_REPS) return 0; return w > 0 ? E.epley(w, r) : S.e1rm(bw, r); };
   for (const l of U.logs) { if (l.st === 'skip') continue; const age = (t - new Date(l.d + 'T12:00')) / 864e5; const e = E.exById[l.ex]; if (!e) continue;
-    for (const [w, r] of l.s || []) { const v = w > 0 ? E.epley(w, r) : r; const rec = { v, w, r };
+    for (const [w, r] of l.s || []) { const v = val(w, r); if (!(v > 0)) continue; const rec = { v, w, r };
       if (age <= 30) { if (!now[l.ex] || v > now[l.ex].v) now[l.ex] = rec; cnt[l.ex] = (cnt[l.ex] || 0) + 1; } else if (age <= 75) { if (!then[l.ex] || v > then[l.ex].v) then[l.ex] = rec; } } }
-  const ids = Object.keys(now).filter(id => then[id]).sort((a, b) => (cnt[b] || 0) - (cnt[a] || 0)).slice(0, 8);
+  const ids = Object.keys(now).filter(id => then[id] && then[id].v > 0).sort((a, b) => (cnt[b] || 0) - (cnt[a] || 0)).slice(0, 8);
   const f = x => x.w ? `${E.fmtW(x.w)}×${x.r}` : `${x.r} повт.`;
   return `<section class="panel"><h2 class="h2">Месяц назад → сейчас</h2>
-    ${ids.length ? ids.map(id => { const a = then[id], b = now[id]; const pc = Math.round((b.v / a.v - 1) * 100);
+    ${ids.length ? ids.map(id => { const a = then[id], b = now[id]; const pc = a.v > 0 ? Math.round((b.v / a.v - 1) * 100) : 0;
       return `<div class="cmp"><span>${esc(E.exById[id].name)}</span><b>${f(a)} → ${f(b)}</b><i class="${pc > 0 ? 'up' : pc < 0 ? 'dn' : ''}">${pc > 0 ? '+' : ''}${pc}%</i></div>`; }).join('')
       : '<p class="muted small">Сравнение появится, когда у упражнений будут записи и месяц назад, и сейчас.</p>'}</section>`;
 }
@@ -2236,7 +2276,7 @@ function openIdxHelp() {
       <p><b>2. Сравнение с нормой.</b> Нормы — из открытой базы Strength Level, это результаты миллионов тренирующихся. Таблица своя для каждого веса тела, отдельно для парней и девушек. После 40 лет нормы немного ниже.</p>
       <div class="scale five">${S.TIERS.map((n, i) => `<span class="t${i}"><b>${n}</b>${['сильнее 5%', 'сильнее 20%', 'сильнее половины', 'сильнее 80%', 'сильнее 95%'][i]}</span>`).join('')}</div>
       <p><b>Пример для ${p.sex === 'f' ? 'девушки' : 'парня'} ${kg} кг, жим лёжа:</b> ${S.TIERS.map((n, i) => `${n.toLowerCase()} — от ${t[i]} кг`).join(', ')}. Жмёшь ${E.fmtW(w)} кг на ${reps} раз ≈ ${Math.round(sc.v)} кг на один раз → <b>${tr.name}</b>, ${tr.pct}% пути до уровня «${tr.next}».</p>
-      <p><b>Почему честно.</b> Тяжёлый человек поднимает больше килограммов, но меньше на кило своего веса. Два парня жмут по 100 кг: при весе 70 кг это «${sv.name}», при весе 90 кг — «${mx.name}». Поэтому сравниваем уровни, а не килограммы. Твой вес друзья не видят — только уровень.</p>
+      <p><b>Почему честно.</b> Тяжёлый человек поднимает больше килограммов, но меньше на кило своего веса. Два парня жмут по 100 кг: при весе 70 кг это «${sv.name}», при весе 90 кг — «${mx.name}». Поэтому сравниваем уровни, а не килограммы. Вес и возраст видит только твоя компания по коду — в открытый интернет они не попадают.</p>
       <p><b>Что считается.</b> Около 60 базовых упражнений, у которых есть нормы: жимы, приседы, тяги, подтягивания, отжимания, брусья, бицепс, французский жим и т.п. Тренажёры и блоки в оценку не идут — у них в каждом зале своя шкала. Их прогресс виден во вкладке «Прогресс».</p>
       <p><b>Группа мышц</b> — по лучшему упражнению на неё. <b>«Всё тело»</b> — среднее по группам, где есть результаты (нужно хотя бы 3 из 6).</p>
       <p><b>Веса в тренировках</b> подбираются по тем же нормам: для первого раза — с запасом, дальше по твоим реальным подходам.</p>
