@@ -1,4 +1,5 @@
 import { EX } from './data.js';
+import * as S from './strength.js';
 
 /* ---------- справочники ---------- */
 export const GROUPS = {
@@ -22,6 +23,8 @@ export const exById = {};
 for (const e of EX) {
   exById[e[0]] = { id: e[0], name: e[1], g: e[2], eq: e[3], mech: e[4] === 'i' ? 'i' : 'c', lvl: e[5], staple: !!e[6], flags: e[7], sec: e[8] ? e[8].split(',') : [] };
 }
+// исправляем разметку исходной базы: классический жим лёжа — это грудь
+for (const [id, g] of [['Bench_Press_-_Powerlifting', 'chest'], ['Wide-Grip_Barbell_Bench_Press', 'chest']]) if (exById[id]) exById[id].g = g;
 export const ALL = Object.values(exById);
 
 /* ---------- свои упражнения ---------- */
@@ -150,6 +153,8 @@ export function buildWeek(profile, wk, uid, opts = {}) {
   const days = [...profile.days].sort((a, b) => a - b);
   const n = planFit(profile).n;
   const wnum = weekNum(wk);
+  // упражнения держим одни и те же 6 недель (цикл), чтобы по ним успевал расти вес; потом — новые
+  const cyc = `${uid}|c${Math.floor((+wk.slice(0, 4) * 53 + wnum) / 6)}`;
   const week = { key: wk, n, plan: {}, ex: {}, repl: {}, res: {}, titles: {} };
   const mode = profile.planMode || 'auto';
   const plans = opts.plans || [];
@@ -173,7 +178,7 @@ export function buildWeek(profile, wk, uid, opts = {}) {
       const gs = profile.dayGroups[d] || [];
       if (!gs.length) continue;
       week.plan[d] = 'custom'; week.titles[d] = groupsTitle(gs);
-      week.ex[d] = pickSlots(profile, slotsFromGroups(gs, n), `${uid}|${wk}|${d}`);
+      week.ex[d] = pickSlots(profile, slotsFromGroups(gs, n), `${uid}|${wk}|${d}`, cyc);
     }
     week.title = 'Мои группы мышц'; week.mode = mode;
     applyGoalPins(week, opts.goals);
@@ -204,7 +209,7 @@ export function buildWeek(profile, wk, uid, opts = {}) {
     if (sc < bestScore) { bestScore = sc; best = p; }
   }
   days.forEach((d, i) => { week.plan[d] = best[i]; });
-  for (const d of days) week.ex[d] = pickDay(profile, best[days.indexOf(d)], n, `${uid}|${wk}|${d}`);
+  for (const d of days) week.ex[d] = pickDay(profile, best[days.indexOf(d)], n, `${uid}|${wk}|${d}`, cyc);
   if (!comboTitle) comboTitle = days.map(d => BLOCKS[week.plan[d]].title).join(' · ');
   week.title = comboTitle; week.mode = 'auto';
   applyGoalPins(week, opts.goals);
@@ -257,31 +262,55 @@ function prefWeight(profile, e) {
   return k;
 }
 function pattern(e) { const m = e.id.match(/Squat|Deadlift|Bench_Press|Chest_Press|Leg_Press|Lunge/); return m ? m[0] : null; }
+function barTooHeavy(profile, e) {
+  if (e.eq !== 'bb' && e.eq !== 'ez') return false; if (!profile.weight) return false;
+  const w = S.weightFor(estimate1RM(profile, e) * 0.85, 12); return w < roundW(0, e.eq) * 0.85;
+}
+function tooHeavyNow(profile, e) { const d = profile.tooHeavy?.[e.id] || profile.outgrown?.[e.id]; return !!d && (new Date(profile._today || today()) - new Date(d)) / 864e5 < 56; }
 function slotPick(profile, group, mech, used, r) {
+  const ok = e => !used.has(e.id) && !barTooHeavy(profile, e) && !tooHeavyNow(profile, e);
   const pats = new Set([...used].map(id => pattern(exById[id])).filter(Boolean));
   const fresh = l => { const f = l.filter(e => !pattern(e) || !pats.has(pattern(e))); return f.length ? f : l; };
-  let pool = fresh(preferredPool(profile, group, mech).filter(e => !used.has(e.id)));
+  let pool = fresh(preferredPool(profile, group, mech).filter(ok));
+  if (!pool.length) pool = preferredPool(profile, group, null).filter(ok);
   if (!pool.length) pool = preferredPool(profile, group, null).filter(e => !used.has(e.id));
   if (!pool.length) pool = ALL.filter(e => e.g === group && !used.has(e.id) && allowed(profile, e, false));
   if (!pool.length) return null;
   const first = used.size < 2;
-  return pickWeighted(pool, e => (e.staple ? (first ? 10 : 5) : 1) * eqWeight(e) * prefWeight(profile, e), r).id;
+  // базовые упражнения с нормами силы — чаще: по ним виден прогресс и уровень в рейтинге
+  return pickWeighted(pool, e => (e.staple ? (first ? 10 : 5) : 1) * (S.isControl(e.id) ? 2.5 : 1) * eqWeight(e) * prefWeight(profile, e), r).id;
 }
 function eqWeight(e) {
   if (e.eq === 'bw') return { abs: 1.5, back: 1.2, triceps: 0.8, chest: 0.5 }[e.g] ?? 0.25;
   return EQ_WEIGHT[e.eq] || 1;
 }
-export function pickDay(profile, block, n, seed) {
+export function pickDay(profile, block, n, seed, cyc) {
   const bg = bannedGroups(profile);
   let base = BLOCKS[block].slots.filter(x => !bg.has(x[0])); if (!base.length) base = BLOCKS[block].slots;
   const slots = base.slice(0, n);
   for (let i = 0; slots.length < n && i < 20; i++) slots.push([base[i % base.length][0], 'i']);
-  return pickSlots(profile, slots, seed);
+  return pickSlots(profile, slots, seed, cyc);
 }
-export function pickSlots(profile, slots, seed) {
-  const r = rng(seed); const used = new Set(); const out = [];
-  const bg = bannedGroups(profile);
-  for (const [g, m] of slots.filter(x => !bg.has(x[0]))) { const id = slotPick(profile, g, m, used, r); if (id) { used.add(id); out.push(id); } }
+/* cyc — ключ цикла: тогда «первое базовое на грудь», «второе на грудь» и т.д. одинаковы во всех днях цикла */
+export function pickSlots(profile, slots, seed, cyc) {
+  const r = rng(seed); const used = new Set(); const out = []; const nth = {};
+  const bg = bannedGroups(profile); const list = slots.filter(x => !bg.has(x[0]));
+  // свои упражнения с галочкой «подбирать» ставим всегда, когда в дне есть их группа мышц
+  // (сначала в слот того же типа — базовое/изолирующее, иначе в любой слот этой группы)
+  const fixed = new Array(list.length).fill(null);
+  const mine = ALL.filter(e => e.custom && allowed(profile, e));
+  for (const pass of [0, 1]) for (const c of mine) {
+    if (fixed.includes(c.id)) continue;
+    const i = list.findIndex(([g, m], j) => !fixed[j] && g === c.g && (pass || m === c.mech)); if (i >= 0) fixed[i] = c.id;
+  }
+  fixed.forEach(id => id && used.add(id));
+  // разнообразие «смешанное»: первые 1–2 базовых упражнения дня держим весь цикл (6 недель) — по ним виден рост веса;
+  // остальные каждую тренировку новые (для них есть «Тест»)
+  list.forEach(([g, m], j) => {
+    const k = nth[g + m] = (nth[g + m] || 0) + 1;
+    const anchor = cyc && j < 2 && m === 'c' && k === 1;
+    const id = fixed[j] || slotPick(profile, g, m, used, anchor ? rng(`${cyc}|${g}|${m}|${k}`) : r); if (id) { used.add(id); out.push(id); }
+  });
   return out;
 }
 /* поиск по названию для «Добавить упражнение» */
@@ -342,29 +371,37 @@ export function prescription(profile, e, st, ctx = {}) {
     const t = Math.max(3, Math.min(30, Math.round(Math.min(hi, base) + b)));
     return { sets, lo: t, hi: t, target: t, bw: true, rest: G.rest };
   }
-  const target = Math.max(lo, Math.min(hi, st?.reps || lo));
+  // после неудачи цель может быть на 1–2 ниже диапазона: закрепляемся на весе и растём от реального результата
+  // цель может быть чуть ниже диапазона (после неудачи) или выше (когда шаг веса слишком большой для лёгких гантелей)
+  const target = st?.reps ? Math.max(Math.max(1, lo - 2), Math.min(hi + 5, st.reps)) : lo;
   sets = Math.max(2, sets - planFit(profile).cut - (ctx.deload ? 1 : 0));
   return { sets, lo, hi, target, rest: G.rest, dp: lo !== hi };
 }
+// доли «силовой базы» для максимума на 1 раз; сверено с нормами силы для среднего уровня (0,5–2 года)
 const RATIO = {
-  bb: { c: { quads: 1.0, hams: 0.9, lowerback: 1.2, chest: 0.75, back: 0.65, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.0, biceps: 0.35, abs: 0.3, forearms: 0.3 }, i: { biceps: 0.40, triceps: 0.3, shoulders: 0.22, chest: 0.3, forearms: 0.3, calves: 1.0, traps: 1.0, abs: 0.3, back: 0.4, hams: 0.6, quads: 0.6, lowerback: 0.6 } },
-  db: { c: { chest: 0.3, shoulders: 0.2, back: 0.3, quads: 0.25, hams: 0.3, triceps: 0.25, traps: 0.4, biceps: 0.15, calves: 0.3, abs: 0.15, lowerback: 0.3, forearms: 0.12 }, i: { biceps: 0.18, triceps: 0.12, shoulders: 0.08, chest: 0.13, traps: 0.4, calves: 0.3, forearms: 0.12, abs: 0.15, back: 0.2, hams: 0.2, quads: 0.2 } },
+  bb: { c: { quads: 1.15, hams: 1.0, lowerback: 1.35, chest: 0.85, back: 0.75, shoulders: 0.54, triceps: 0.7, traps: 1.3, calves: 1.0, biceps: 0.42, abs: 0.3, forearms: 0.35 }, i: { biceps: 0.40, triceps: 0.37, shoulders: 0.28, chest: 0.3, forearms: 0.35, calves: 1.0, traps: 1.3, abs: 0.3, back: 0.7, hams: 0.6, quads: 0.6, lowerback: 0.6 } },
+  db: { c: { chest: 0.35, shoulders: 0.30, back: 0.37, quads: 0.3, hams: 0.35, triceps: 0.25, traps: 0.42, biceps: 0.18, calves: 0.3, abs: 0.15, lowerback: 0.35, forearms: 0.15 }, i: { biceps: 0.18, triceps: 0.22, shoulders: 0.14, chest: 0.2, traps: 0.42, calves: 0.3, forearms: 0.18, abs: 0.15, back: 0.25, hams: 0.25, quads: 0.22 } },
   mc: { c: { quads: 1.5, hams: 0.8, chest: 0.7, back: 0.7, shoulders: 0.5, triceps: 0.6, traps: 1.0, calves: 1.6, biceps: 0.35, abs: 0.4, lowerback: 0.8 }, i: { quads: 0.5, hams: 0.4, chest: 0.45, shoulders: 0.3, biceps: 0.3, triceps: 0.35, calves: 1.2, abs: 0.4, traps: 1.0, back: 0.5 } },
   cb: { c: { back: 0.6, chest: 0.4, shoulders: 0.3, triceps: 0.35, biceps: 0.3, quads: 0.6, hams: 0.4, abs: 0.4, traps: 0.6 }, i: { triceps: 0.3, biceps: 0.25, shoulders: 0.08, chest: 0.15, back: 0.4, abs: 0.4, forearms: 0.2, traps: 0.5, hams: 0.15, quads: 0.15 } },
-  ez: { c: { triceps: 0.5, biceps: 0.37 }, i: { biceps: 0.37, triceps: 0.27 } },
+  ez: { c: { triceps: 0.6, biceps: 0.37 }, i: { biceps: 0.37, triceps: 0.37 } },
   kb: { c: {}, i: {} },
   ot: { c: {}, i: {} },
 };
 const LOWER = new Set(['quads', 'hams', 'calves', 'lowerback']);
-// у девушек ноги относительно рук сильнее, чем у парней
-function sexK(p, g) { if (p.sex !== 'f') return 1; return LOWER.has(g) ? 0.72 : g === 'abs' ? 0.65 : 0.55; }
+/* Стаж из анкеты → точка на шкале норм Strength Level:
+   до полугода — между «Новичком» и «Начинающим», 0,5–2 года — почти «Средний», 2+ — между «Средним» и «Продвинутым». */
+export const LEVEL_SCORE = { b: 1.3, i: 2.8, e: 3.7 };
+/* «база» группы мышц — по нормам жима лёжа (верх) и приседа (низ) для твоего веса, пола и возраста */
 export function strengthBase(p, g, level = p.level) {
-  const lvl = { b: 1.0, i: 1.35, e: 1.7 }[level || 'b'];
-  const a = ageOf(p); const age = a < 16 ? 0.7 : a > 55 ? 0.8 : a > 40 ? 0.9 : 1.0;
-  return (p.weight || 70) * lvl * sexK(p, g) * age;
+  const s = LEVEL_SCORE[level || 'b'] || LEVEL_SCORE.b; const pp = { ...p, weight: +p.weight || 70 };
+  return LOWER.has(g) ? S.baseKgAt('squat', pp, s) / 1.15 : S.baseKgAt('bench', pp, s) / 0.85;
 }
 export function estimate1RM(p, e, level) {
-  const base = strengthBase(p, e.g, level);
+  // контрольные упражнения — прямо по таблице норм
+  const lv = level || p.level || 'b';
+  const direct = S.kgAt(e.id, { ...p, weight: +p.weight || 70 }, LEVEL_SCORE[lv] || LEVEL_SCORE.b);
+  if (direct) return direct;
+  const base = strengthBase(p, e.g, lv);
   if (/Sumo_Deadlift|Trap_Bar/.test(e.id)) return base * 1.15;
   if (/Plate/.test(e.id)) return base * 0.12;
   const isoLike = /Fl(y|ye|yes)|Raise|Curl|Extension|Kickback|Crossover|Pullover|Lateral|Butterfly/.test(e.id);
@@ -385,13 +422,22 @@ export function roundW(w, eq) {
   if (eq === 'ez') return Math.max(10, Math.round(w / 2.5) * 2.5);
   return Math.max(2.5, Math.round(w / 2.5) * 2.5);
 }
+/* ближайший доступный вес не тяжелее w */
+export function floorW(w, eq) {
+  if (eq === 'kb') return [...KB].reverse().find(k => k <= w + 1e-9) || KB[0];
+  let r = roundW(w, eq); const st = eq === 'db' ? (w <= 10 ? 1 : 2) : 2.5;
+  while (r > w + 1e-9 && r - st >= roundW(0, eq)) r = roundW(r - st, eq);
+  return r;
+}
 export function stepUp(w, eq) {
   if (eq === 'kb') return KB.find(k => k > w) || w + 4;
   if (eq === 'db') return w < 10 ? w + 1 : w + 2;
   if (eq === 'mc' || eq === 'cb') return w < 50 ? w + 2.5 : w + 5;
   return w + 2.5;
 }
-export function epley(w, r) { return w * (1 + r / 30); }
+/* максимум на 1 раз: среднее Эпли и Бжицки (до 12 повторов), дальше — Эпли */
+export function epley(w, r) { return S.e1rm(w, r); }
+export const e1rm = S.e1rm;
 /* сколько реально поднято за подход (для тоннажа): гантели и гири — две руки, плюс вес платформы */
 export function liftMult(e) { if (!e) return 1; if ((e.eq === 'db' || e.eq === 'kb') && !/One-Arm|One_Arm|Single|One-Legged|One Arm|Alternat/i.test(e.id)) return 2; return 1; }
 export const PLATFORM = /Leg_Press|Hack_Squat|Calf_Press|Calf-Machine|Standing_Calf_Raises|Seated_Calf_Raise|Lying_Machine_Squat|Smith|Sled|Chair_Squat/;
@@ -407,7 +453,7 @@ export function plates(total, bar = 20) {
 export function groupFactor(p, g, exs) {
   const rs = [];
   for (const [id, st] of Object.entries(exs || {})) {
-    const e = exById[id]; if (!e || e.g !== g || isBodyweight(e) || !(st?.n >= 1) || !st.e1rm) continue;
+    const e = exById[id]; if (!e || (g && e.g !== g) || isBodyweight(e) || !(st?.n >= 1) || !st.e1rm) continue;
     rs.push(st.e1rm / estimate1RM(p, e));
   }
   if (!rs.length) return null;
@@ -417,22 +463,26 @@ export function groupFactor(p, g, exs) {
 /* ctx: { exs — все состояния упражнений, brk — множитель после перерыва } */
 export function suggestWeight(p, e, st, reps, ctx = {}) {
   if (isBodyweight(e) || isTimed(e)) return 0;
-  let w;
-  if (st?.w) w = st.w;
-  else if (st?.e1rm) w = roundW(st.e1rm / (1 + reps / 30), e.eq);
+  const fat = ctx.fat || 1; let w;
+  if (st?.w) {
+    // вес из прошлого раза; если сейчас упражнение стоит в другом месте тренировки (другая усталость) — пересчитываем
+    const ratio = fat / (st.fat || 1); w = Math.abs(ratio - 1) > 0.03 ? st.w * ratio : st.w;
+  } else if (st?.e1rm) w = S.weightFor(st.e1rm, reps) * fat;
   else {
+    // первый раз — с запасом: есть упражнения на эту мышцу — от них (×0.9); нет — нормы: базовые 85%, тренажёры и прочее 78%
     const f = groupFactor(p, e.g, ctx.exs);
-    w = roundW(estimate1RM(p, e) * (f ? f * 0.9 : 0.85) / (1 + reps / 30), e.eq);
+    w = S.weightFor(estimate1RM(p, e) * (f ? f * 0.9 : S.isControl(e.id) ? 0.85 : 0.78), reps) * fat;
   }
   const k = (ctx.brk || 1) * (ctx.deload ? 0.9 : 1) * (ctx.feel || 1) * (ctx.heal || 1);
-  if (k < 1) w = roundW(w * k, e.eq);
+  w = roundW(w * k, e.eq);
   if (e.eq === 'db' && ctx.dbMax && w > ctx.dbMax) w = ctx.dbMax;
   return w;
 }
-export function isCalibrated(st) { return (st?.n || 0) >= 2; }
+export function isCalibrated(st) { return (st?.n || 0) >= 2 || !!st?.tested; }
 
 /* После тренировки: решаем, что будет в следующий раз.
    Возвращает новое состояние; поле note — что изменилось (для подсказки). */
+const RIR = { easy: 3, ok: 1, hard: 0 };
 export function applyResult(prev, e, sets, status, feel, rx) {
   const s = { ...(prev || { n: 0, bonus: 0 }) }; delete s.note;
   if (status === 'skip') return s;
@@ -443,35 +493,125 @@ export function applyResult(prev, e, sets, status, feel, rx) {
     else s.bonus = Math.max(-4, (s.bonus || 0) - 1);
     return s;
   }
-  const ws = sets.filter(x => x.w > 0 && x.r > 0); if (!ws.length) return s;
-  const vals = ws.map(x => epley(x.w, x.r));
+  // усталость: подход после другого упражнения на ту же мышцу (или на следующий день) делался уставшим.
+  // Веса в состоянии — реальные для такого же положения в тренировке (s.fat), а максимум (e1rm) храним «на свежую голову»
+  const rawW = Math.max(0, ...sets.map(x => x.w || 0)); const atFloor = rawW > 0 && rawW <= roundW(0, e.eq) * 1.001;
+  const fat = rx.fat || 1;
+  const ws = sets.filter(x => x.w > 0 && x.r > 0);
+  if (!ws.length) {
+    // ни одного повтора с весом — снижаем на 20%; если это уже пустой гриф — подсказываем замену
+    const w0 = Math.max(0, ...sets.map(x => x.w || 0)); if (!(w0 > 0)) return s;
+    const nw = roundW(w0 * 0.8, e.eq); s.w = nw; s.reps = rx.lo; s.fails = 0; s.note = nw >= w0 ? 'floor' : 'down';
+    return s;
+  }
+  const { lo, hi } = rx; const target = rx.target;
+  // максимум считаем с учётом «запаса»: на «Легко» ты сделал бы ещё ~3 повтора, на «Нормально» ~1
+  const rir = status === 'done' ? (RIR[feel] ?? 1) : 0;
+  const vals = ws.map(x => S.e1rm(x.w, x.r + (x.r >= target ? rir : 0)));
   const usedW = Math.max(...ws.map(x => x.w));
   const main = ws.filter(x => x.w >= usedW * 0.95);
-  const minR = Math.min(...main.map(x => x.r));
-  const avgR = Math.round(main.reduce((a, x) => a + x.r, 0) / main.length);
-  s.e1rm = Math.round((status === 'done' ? Math.max(...vals) : vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
-  s.best = Math.max(s.best || 0, Math.round(Math.max(...vals) * 10) / 10);
-  const { lo, hi } = rx; const target = rx.target;
+  const minR = Math.min(...main.map(x => x.r)), maxR = Math.max(...main.map(x => x.r));
+  const e1 = status === 'done' ? Math.max(...vals) : vals.reduce((a, b) => a + b, 0) / vals.length; // сегодняшний максимум (с усталостью)
+  s.e1rm = Math.round(e1 / fat * 10) / 10; s.fat = fat;
+  s.best = Math.max(s.best || 0, Math.round(Math.max(...ws.map(x => S.e1rm(x.w, x.r))) / fat * 10) / 10);
   s.w = usedW;
   const hit = status === 'done' && minR >= target;
   if (hit) {
-    s.fails = 0;
-    let reps = Math.max(target, minR) + ({ easy: 2, ok: 1, hard: 0 }[feel] ?? 1);
-    if (feel === 'easy' && first && minR >= hi) { s.w = stepUp(stepUp(usedW, e.eq), e.eq); reps = lo; s.note = 'up'; }
-    else if (reps > hi) { s.w = stepUp(usedW, e.eq); reps = lo; s.note = 'up'; }
-    s.reps = reps;
-  } else {
-    // не дотянул до цели
-    if (first || minR < lo - 2) {
-      // сильно мимо — сразу подбираем вес под реальную силу
-      s.w = roundW(s.e1rm / (1 + lo / 30), e.eq); s.reps = lo; s.fails = 0; s.note = s.w < usedW ? 'down' : null;
+    s.fails = 0; s.okW = usedW;
+    const extra = minR - target;
+    let nw = null, reps = target;
+    if (feel === 'easy' || extra >= 3) {
+      // «Легко» или сделал на 3+ повтора больше плана → вес мал: прибавляем (~7,5%, второй раз подряд / первый раз ~15%),
+      // но не больше, чем позволяет запас: после прибавки должен остаться хотя бы 1 повтор в запасе.
+      // Чем дольше подряд «Легко», тем больший запас предполагаем (3, 5, 7… повторов)
+      const run = (prev?.easy || 0); const big = first || run >= 1;
+      const cool = (prev?.cool || 0) > 0 && Math.max(target, minR) < hi; // недавно сорвались на большем весе — сначала доберём повторы
+      const guess = S.e1rm(usedW, minR + 3 + 2 * Math.min(5, run));
+      const cap = S.weightFor(guess, target + 1);
+      nw = cool ? null : floorW(Math.min(usedW * (big ? 1.15 : 1.075), cap), e.eq);
+      if (!cool && !(nw > usedW)) nw = stepUp(usedW, e.eq) <= cap * 1.01 ? stepUp(usedW, e.eq) : null;
+      // ближайший вес больше запаса (лёгкие гантели, блоки) — сначала повторы; упёрлись в потолок повторов или 3 раза подряд «Легко» — всё равно шаг веса
+      // (но не если следующий вес больше на треть и более — тогда остаёмся на потолке повторов)
+      if (!nw && (Math.max(target, minR) + 2 > hi + 5 || run >= 2) && stepUp(usedW, e.eq) <= usedW * 1.35) nw = stepUp(usedW, e.eq);
+      if (!nw) { reps = Math.max(target, minR) + 2; if (reps > hi + 5) s.note = 'ceil'; } // упёрлись: повторы на потолке, а шаг веса огромный
+    } else if (feel === 'hard') {
+      reps = target; // тяжело, но сделал — закрепляем
     } else {
-      s.fails = (s.fails || 0) + 1;
-      s.reps = Math.max(lo, Math.min(target, avgR));
-      if (s.fails >= 3) { s.w = roundW(usedW * 0.9, e.eq); s.reps = lo; s.fails = 0; s.note = 'deload'; }
+      // «Нормально» → +1 повтор, дошли до верха диапазона — вес
+      reps = Math.max(target, minR) + 1;
+      if (reps > hi) nw = stepUp(usedW, e.eq);
     }
+    s.easy = feel === 'easy' ? (prev?.easy || 0) + 1 : 0; s.cool = Math.max(0, (prev?.cool || 0) - 1);
+    if (nw) {
+      // сколько повторов реально выйдет с новым весом; на «Легко» прыгаем всегда,
+      // на «Нормально» у верха диапазона — только если выйдет хотя бы низ диапазона − 2
+      const can = Math.floor(S.repsAt(e1, nw)) - 1;
+      if (feel === 'easy' || extra >= 3) { s.w = nw; s.reps = Math.max(lo - 2, Math.min(target, can)); s.note = 'up'; }
+      else if (can >= lo - 2) { s.w = nw; s.reps = Math.max(lo - 2, Math.min(target, can)); s.note = 'up'; }
+      else { s.reps = Math.min(hi + 5, Math.max(target, minR) + 1); } // шаг веса слишком большой (лёгкие гантели) — сначала добираем повторы
+    } else s.reps = Math.min(feel === 'easy' || extra >= 3 ? hi + 5 : hi, reps);
+  } else if (first || maxR < lo - 2) {
+    // сильно мимо даже в лучшем подходе — вес правда велик: снижаем под реальную силу (не больше чем на 15%, кроме первого раза)
+    let nw = floorW(S.weightFor(e1, lo) * 0.93, e.eq); if (!first) nw = Math.max(nw, floorW(usedW * 0.85, e.eq));
+    s.w = Math.min(nw, usedW); s.reps = lo; s.fails = 0; s.note = s.w < usedW ? 'down' : null;
+    if (prev?.okW && usedW > prev.okW) { s.w = Math.min(s.w, prev.okW); s.cool = 3; } // только что прибавили и сорвались — назад к проверенному весу
+    if (atFloor && s.w <= roundW(0, e.eq)) s.note = 'floor'; // меньше пустого грифа / первой плитки не бывает
+  } else {
+    // не добрал в последних подходах — это усталость, вес оставляем и растим повторы от того, что получилось
+    s.fails = (s.fails || 0) + 1;
+    s.reps = Math.max(lo - 2, Math.min(target, Math.round((minR + maxR) / 2)));
+    if (s.fails >= 3) { s.w = floorW(usedW * 0.9, e.eq); s.reps = lo; s.fails = 0; s.note = 'deload'; }
+    if (s.fails >= 2 && atFloor) s.note = 'floor';
   }
   return s;
+}
+
+/* ---------- тест упражнения ----------
+   Пробные подходы по 8 повторов: после «Легко» шагаем на ~20% (новичкам 12%), после «Нормально» на ~8% (5%),
+   на «Тяжело» (ещё 1–2 повтора мог бы) — стоп. Не больше 5 подходов. */
+export const TEST_REPS = 8, TEST_MAX = 5;
+// рабочий вес = ~90% от веса «до отказа» на нужные повторы: в первом подходе запас 2–3 повтора, к последнему — 0–1
+const WORK_K = 0.9;
+const TEST_RIR = { easy: 4, ok: 2, hard: 1 };
+export function fatigueK(sameBefore, yesterday) { return Math.pow(0.94, Math.min(2, sameBefore || 0)) * (yesterday ? 0.95 : 1); }
+export function testStart(p, e, st, ctx = {}) {
+  const f = groupFactor(p, e.g, ctx.exs);
+  const one = st?.e1rm || estimate1RM(p, e) * (f || 1);
+  return roundW(S.weightFor(one, TEST_REPS) * 0.6 * (ctx.fat || 1), e.eq);
+}
+export function testNext(p, e, steps) {
+  const last = steps[steps.length - 1]; if (!last || last.f === 'hard' || steps.length >= TEST_MAX) return null;
+  const nov = (p.level || 'b') === 'b';
+  const k = last.f === 'easy' ? (nov ? 1.12 : 1.2) : (nov ? 1.05 : 1.08);
+  let w = Math.max(stepUp(last.w, e.eq), roundW(last.w * k, e.eq));
+  // после «Нормально» не перепрыгиваем предел: не тяжелее веса, с которым выйдет ещё r+1 повтор
+  // («Легко» — запас неизвестен и может быть большим, там шагаем смело)
+  if (last.f === 'ok') { const one = S.e1rm(last.w, last.r + TEST_RIR.ok); w = Math.min(w, Math.max(stepUp(last.w, e.eq), roundW(S.weightFor(one, last.r + 1), e.eq))); }
+  return w;
+}
+/* итог теста: максимум с учётом запаса и усталости от предыдущих пробных подходов */
+export function testResult(p, e, steps, rx, fat = 1) {
+  let best = 0;
+  steps.forEach((x, i) => {
+    if (!(x.w > 0 && x.r > 0)) return;
+    const heavy = steps.slice(0, i).filter(y => y.w >= x.w * 0.75).length;
+    best = Math.max(best, S.e1rm(x.w / fat, x.r + (TEST_RIR[x.f] ?? 2)) * (1 + 0.015 * heavy));
+  });
+  if (!best) return null;
+  const w = roundW(S.weightFor(best, rx.target) * WORK_K * fat, e.eq);
+  return { e1rm: Math.round(best * 10) / 10, w };
+}
+/* состояние упражнения после теста или «знаю свой вес» */
+export function seedState(prev, e, e1rm, rx, fat = 1) {
+  const w = roundW(S.weightFor(e1rm, rx.target) * WORK_K, e.eq);
+  return { ...(prev || { bonus: 0 }), n: Math.max(1, prev?.n || 0), e1rm, best: Math.max(prev?.best || 0, e1rm), w, reps: rx.target, okW: w, fails: 0, easy: 0, tested: today() };
+}
+/* «Знаю свой рабочий вес»: это и есть вес, от которого идём; если повторы сильно другие — пересчитываем */
+export function knownState(prev, e, w, r, rx) {
+  const one = Math.round(S.e1rm(w, r + 1) * 10) / 10; const st = seedState(prev, e, one, rx);
+  if (Math.abs(r - rx.target) <= 2) { st.w = w; st.okW = w; st.reps = Math.max(rx.lo - 2, Math.min(rx.hi + 5, r)); }
+  else st.w = st.okW = roundW(S.weightFor(one, rx.target) * 0.95, e.eq);
+  return st;
 }
 
 /* ---------- разминка ---------- */

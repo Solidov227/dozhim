@@ -2,6 +2,7 @@ import { store } from './store.js';
 import { PHRASES } from './phrases.js';
 import { HOME } from './home.js';
 import * as E from './engine.js';
+import * as S from './strength.js';
 import { TIPS, GROUP_TIPS } from './tips.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -27,6 +28,7 @@ const I = {
   check: '<path d="M5 12.5l4.2 4.2L19 7"/>',
   half: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  skipf: '<path d="M6 6l7 6-7 6zM15 6v12"/>',
   shuffle: '<path d="M4 7h3.5c2 0 3.2 1 4.3 2.6l1.4 2.2c1.1 1.6 2.3 2.7 4.3 2.7H20M17 12l3 2.5-3 2.5M4 17h3.5c1.3 0 2.2-.4 3-1.2M13.2 8.2c.8-.8 1.7-1.2 3-1.2H20M17 4.5L20 7l-3 2.5"/>',
   move: '<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4M10 15h5m-2-2l2 2-2 2"/>',
   timer: '<circle cx="12" cy="13.5" r="7"/><path d="M12 10v3.5l2.2 1.6M9.5 3h5"/>',
@@ -51,6 +53,7 @@ const I = {
   dumbbell: '<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>',
   target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".6" fill="currentColor"/>',
   camera: '<rect x="3.5" y="7" width="17" height="12" rx="3"/><circle cx="12" cy="13" r="3.2"/><path d="M9 7l1.5-2.5h3L15 7"/>',
+  ladder: '<path d="M4 20h4v-4h4v-4h4V8h4V4"/>',
   flame: '<path d="M12 3c.5 3.5 4.5 5.5 4.5 10a4.5 4.5 0 0 1-9 0c0-2.2 1.2-3.6 2.3-4.6.2 1.4.9 2.4 1.9 2.9C11 9 11 6 12 3z"/>',
 };
 const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
@@ -188,6 +191,7 @@ function finishOnboarding() {
   const first = !U.profile;
   U.profile = p;
   if (!U.body?.length) U.body = [{ d: E.today(), w: p.weight }];
+  else if (+U.body[U.body.length - 1].w !== +p.weight) { const t = E.today(); U.body = U.body.filter(b => b.d !== t); U.body.push({ d: t, w: +p.weight }); }
   const wk = E.weekKey(); delete U.weeks[wk]; ensureWeek();
   save(); ui.tab = 'week'; ui.day = E.dayIdx(); renderMain();
   toast(first ? 'План на неделю готов' : 'Анкета обновлена, неделя пересобрана');
@@ -217,10 +221,19 @@ function healFactor(e) {
   const fl = { knees: 'k', back: 'b', shoulders: 's', elbows: 'e' }; const gr = { shoulders: 'shoulders', back: 'lowerback' };
   return (t.areas || []).some(a => (e.flags || '').includes(fl[a]) || e.g === gr[a]) ? 0.85 : 1;
 }
-function ctxFor(e) { const w = U.weeks[E.weekKey()]; return { exs: U.exs, brk: breakFactor(), deload: !!w?.deload, feel: wellFactor(), heal: healFactor(e), dbMax: U.profile.gym?.dbMax || 0 }; }
-function rxFor(id) {
-  const e = E.exById[id]; const st = exState(id); const ctx = ctxFor(e); const rx = E.prescription(U.profile, e, st, ctx);
-  rx.brk = ctx.brk; rx.ctx = ctx;
+function ctxFor(e, slot) { const w = U.weeks[E.weekKey()]; return { exs: U.exs, brk: breakFactor(), deload: !!w?.deload, feel: wellFactor(), heal: healFactor(e), dbMax: U.profile.gym?.dbMax || 0, ...dayFat(e, slot) }; }
+/* усталость: сколько упражнений на эту же мышцу стоит раньше в этой тренировке и была ли она вчера */
+function dayFat(e, slot) {
+  if (slot == null || !e || E.isBodyweight(e) || E.isTimed(e)) return { fat: 1 };
+  const w = U.weeks[E.weekKey()]; const d = ui.day; const ids = w?.ex?.[d] || [];
+  const before = ids.slice(0, slot).filter((x, j) => E.exById[x]?.g === e.g && w.res?.[d]?.[j]?.st !== 'skip').length;
+  const dd = E.dateOfDay(w?.key || E.weekKey(), d); dd.setDate(dd.getDate() - 1); const y = E.ymd(dd);
+  const yest = U.logs.some(l => l.d === y && l.st !== 'skip' && E.exById[l.ex]?.g === e.g);
+  return { fat: E.fatigueK(before, yest), fatBefore: before, fatYest: yest };
+}
+function rxFor(id, slot) {
+  const e = E.exById[id]; const st = exState(id); const ctx = ctxFor(e, slot); const rx = E.prescription(U.profile, e, st, ctx);
+  rx.brk = ctx.brk; rx.ctx = ctx; rx.fat = ctx.fat || 1;
   rx.w = E.suggestWeight(U.profile, e, st, rx.target, ctx); rx.approx = !E.isCalibrated(st); rx.first = !(st?.n);
   rx.transfer = rx.first && !!E.groupFactor(U.profile, e.g, U.exs);
   rx.scheme = (!rx.bw && !rx.time && U.scheme?.[id]) || null;
@@ -297,6 +310,8 @@ function dayBanners(w, d) {
   if (w.deload) out.push(`<div class="banner">${ic('leaf')}<span><b>Разгрузочная неделя</b>На подход меньше и веса −10%. Прогресс на паузе — мышцы восстанавливаются.<button class="link" data-act="deloadOff">Отменить</button></span></div>`);
   else if (wn > 1 && wn % 7 === 0 && w.deloadAsk !== false) out.push(`<div class="banner">${ic('leaf')}<span><b>Пора разгрузиться?</b>Ты тренируешься ${wn - 1} недель подряд. Лёгкая неделя убережёт от застоя и травм.<span class="banner-a"><button class="btn primary sm" data-act="deloadOn">Сделать лёгкой</button><button class="btn ghost sm" data-act="deloadNo">Нет, работаем</button></span></span></div>`);
   const f = wellFactor(); if (f < 1 && d === E.dayIdx()) out.push(`<div class="banner warn">${ic('heart')}<span><b>Самочувствие так себе</b>Сегодня веса снижены на ${Math.round((1 - f) * 100)}%. Береги себя.</span></div>`);
+  if (d === E.dayIdx() && weightStale() && U.wAsk !== E.today().slice(0, 7)) out.push(`<div class="banner">${ic('user')}<span><b>Сколько ты сейчас весишь?</b>От веса тела зависят нормы силы и стартовые веса. Обновляй раз в месяц.<span class="banner-a"><button class="btn primary sm" data-act="wAsk">Записать вес</button><button class="btn ghost sm" data-act="wNo">Не сейчас</button></span></span></div>`);
+  if (d === E.dayIdx() && !w.deload && U.fatAsk !== w.key && fatigueHigh()) out.push(`<div class="banner warn">${ic('leaf')}<span><b>Похоже, накопилась усталость</b>Последние две недели часто «не всё» и «тяжело». Лёгкая неделя вернёт силы, и прогресс пойдёт дальше.<span class="banner-a"><button class="btn primary sm" data-act="deloadOn">Сделать лёгкой</button><button class="btn ghost sm" data-act="fatNo">Нет, норм</button></span></span></div>`);
   const inj = E.tmpInjActive(U.profile); if (inj.length) out.push(`<div class="banner warn">${ic('heart')}<span><b>Бережём: ${inj.map(a => ({ knees: 'колени', back: 'спина', shoulders: 'плечи', elbows: 'локти' }[a])).join(', ')}</b>До ${fmtDate(U.profile.tmpInj.until)} нагрузку на это место убрали.<button class="link" data-act="injOff">Уже всё прошло</button></span></div>`);
   return out.join('');
 }
@@ -317,7 +332,7 @@ function warmCard(w, d) {
 }
 
 function exCard(id, i, r, pinned, ss = '') {
-  const e = E.exById[id]; const rx = rxFor(id);
+  const e = E.exById[id]; const rx = rxFor(id, i);
   const bw = rx.bw || rx.time; const note = U.notes?.[id]?.text;
   const fav = (U.profile.fav || []).includes(id);
   const weightHtml = bw ? `<div class="rx-w"><b>${rx.time ? 'Планка' : 'Свой вес'}</b><small>${rx.time ? 'время' : 'можно добавить вес'}</small></div>`
@@ -335,7 +350,9 @@ function exCard(id, i, r, pinned, ss = '') {
       <div class="rx"><div class="rx-s"><b>${rx.sets}<i>×</i>${E.repsText(rx)}</b><small>${rx.time ? 'подходы × время' : rx.dp ? `подходы × повторы (диапазон ${rx.lo}–${rx.hi})` : 'подходы × повторы'}</small></div>${weightHtml}</div>
       ${schemeHtml}
       ${!r && e.eq === 'bb' && rx.w > 20 ? `<button class="link plates-btn" data-act="plates">Какие блины вешать?</button>` : ''}
-      ${!r && rx.first && !bw ? `<p class="first">${rx.transfer ? 'Первый раз: вес посчитан по твоим похожим упражнениям.' : 'Первый раз: вес примерный.'} Впиши, сколько реально сделал — дальше сайт подстроится.</p>` : ''}
+      ${!r && rx.first && !bw ? `<div class="first-box"><p class="first">${rx.transfer ? 'Первый раз: вес посчитан по твоим похожим упражнениям.' : 'Первый раз: вес примерный.'} Найди свой точно — пройди тест или впиши вес, который знаешь.</p>
+        <div class="first-tools"><button class="btn soft sm" data-act="test">${ic('ladder')} Тест</button><button class="btn ghost sm" data-act="known">Знаю свой вес</button></div></div>` : ''}
+      ${!r && !bw && rx.fat < 1 ? `<p class="first fat">${ic('flame')} ${rx.ctx.fatBefore ? `${E.GROUP_SHORT[e.g]} уже ${rx.ctx.fatBefore === 1 ? 'работали' : 'работали дважды'} в этой тренировке` : `${E.GROUP_SHORT[e.g]} — вчера`}${rx.ctx.fatBefore && rx.ctx.fatYest ? ' и вчера' : ''}: вес на ${Math.round((1 - rx.fat) * 100)}% меньше, это учтено.</p>` : ''}
       ${!r && !rx.first && !bw && rx.brk < 1 ? `<p class="first">После перерыва вес снижен примерно на 10%, чтобы мышцы и связки втянулись.</p>` : ''}
       ${!r && !bw && rx.ctx.heal < 1 ? `<p class="first">После травмы вес снижен на 15% — входим аккуратно.</p>` : ''}
       ${status}
@@ -378,17 +395,20 @@ function openSheet(html, cls = '', reuse = false) {
 }
 function closeSheet() { const el = $('#sheet'); if (!el) return; el.classList.remove('on'); el.removeAttribute('id'); setTimeout(() => el.remove(), 250); }
 
-function openLog(slot, mode) {
+function openLog(slot, mode, opt = {}) {
   const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const e = E.exById[id];
-  const prev = w.res[d]?.[slot]; const rx = rxFor(id);
+  const prev = w.res[d]?.[slot]; const rx = rxFor(id, slot);
   const bw = rx.bw || rx.time;
-  const rows = prev?.s?.length ? prev.s : rx.plan;
+  const test = opt.test || prev?.test || null; // пробные подходы из теста — сохраняем вместе с рабочими
+  // сразу после теста мышцы уже поработали — рабочие подходы на ~7% легче (это учтётся в расчётах)
+  const rows = prev?.s?.length ? prev.s : opt.sets ? rx.plan.slice(0, opt.sets).map(([pw, pr]) => [opt.test ? E.roundW(pw * 0.93, e.eq) : pw, pr]) : rx.plan;
   let feel = prev?.f || 'ok'; let rir = prev?.rir ?? 2; const expert = !!U.profile.rir; let st = mode === 'edit' ? (prev?.st === 'part' ? 'part' : 'done') : mode;
   const rowHtml = (s, k) => `<div class="set" data-k="${k}"><span class="set-n">${k + 1}</span>
       ${bw && !s[0] ? `<span class="set-bw">${rx.time ? '' : 'свой вес'}</span>` : `<div class="step" data-f="w"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="decimal" value="${E.fmtW(s[0])}"><button type="button" data-d="1">${ic('plus')}</button><small>кг</small></div>`}
       <div class="step" data-f="r"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="numeric" value="${s[1]}"><button type="button" data-d="1">${ic('plus')}</button><small>${rx.time ? 'сек' : 'повт'}</small></div></div>`;
   const el = openSheet(`
     <h2 class="sheet-title">${esc(e.name)}</h2>
+    ${test ? `<p class="hint">Тест засчитан: ${test.map(x => `${E.fmtW(x.w)}×${x.r}`).join(' → ')}. Теперь рабочие подходы — после теста вес чуть меньше, мышцы уже поработали.</p>` : ''}
     <div class="seg two" id="stSeg"><button data-st="done" class="${st === 'done' ? 'on' : ''}">Сделал всё</button><button data-st="part" class="${st === 'part' ? 'on' : ''}">Сделал не всё</button></div>
     <p class="muted small" id="stHint"></p>
     <div class="sets">${rows.map(rowHtml).join('')}</div>
@@ -396,7 +416,8 @@ function openLog(slot, mode) {
     ${expert ? `<p class="sub">Сколько повторов осталось в запасе в последнем подходе?</p>
     <div class="seg five" id="rirSeg">${[0, 1, 2, 3, 4].map(v => `<button data-r="${v}" class="${rir === v ? 'on' : ''}">${v === 4 ? '4+' : v}</button>`).join('')}</div>`
     : `<p class="sub">Как было?</p>
-    <div class="seg three" id="feelSeg">${[['easy', 'Легко'], ['ok', 'Нормально'], ['hard', 'Тяжело']].map(([v, t]) => `<button data-f="${v}" class="${feel === v ? 'on' : ''}">${t}</button>`).join('')}</div>`}
+    <div class="seg three" id="feelSeg">${[['easy', 'Легко'], ['ok', 'Нормально'], ['hard', 'Тяжело']].map(([v, t]) => `<button data-f="${v}" class="${feel === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+    ${bw ? '' : `<p class="muted small feel-hint">Легко — в следующий раз прибавлю вес. Нормально — добавлю повторы, а у верха диапазона — вес. Тяжело — повторим то же самое.</p>`}`}
     <button class="btn primary big" id="saveLog">Сохранить</button>`);
   const hint = () => { $('#stHint').textContent = st === 'done' ? 'Проверь цифры и отметь ощущения.' : 'Впиши, сколько реально получилось в каждом подходе.'; };
   hint();
@@ -414,18 +435,29 @@ function openLog(slot, mode) {
   $('#stSeg', el).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; st = b.dataset.st; $('#stSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); hint(); });
   $('#feelSeg', el)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; feel = b.dataset.f; $('#feelSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
   $('#rirSeg', el)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; rir = +b.dataset.r; feel = rir <= 0 ? 'hard' : rir <= 2 ? 'ok' : 'easy'; $('#rirSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+  let sure = false;
   $('#saveLog', el).addEventListener('click', () => {
     const s = [...sets.children].map(readRow).filter(Boolean);
+    const sus = !sure && st !== 'skip' && suspicious(e, rx, s);
+    if (sus) {
+      $('#susBox', el)?.remove();
+      $('#saveLog', el).insertAdjacentHTML('beforebegin', `<div class="banner warn" id="susBox">${ic('note')}<span><b>Точно ${esc(sus)}?</b>Это намного больше, чем ты делал раньше. Одна опечатка испортит и рейтинг, и вес на следующий раз.<span class="banner-a"><button class="btn primary sm" data-sure>Да, всё верно</button><button class="btn ghost sm" data-fix>Исправить</button></span></span></div>`);
+      $('[data-sure]', el).addEventListener('click', () => { sure = true; $('#saveLog', el).click(); });
+      $('[data-fix]', el).addEventListener('click', () => $('#susBox', el).remove());
+      return;
+    }
     const before = { ...(U.exs[id] || {}) };
     if (expert) feel = rir <= 0 ? 'hard' : rir <= 2 ? 'ok' : 'easy';
-    commitResult(slot, { st, s, f: feel, ...(expert ? { rir } : {}) });
+    commitResult(slot, { st, s, f: feel, ...(expert ? { rir } : {}), ...(test ? { test } : {}) });
     closeSheet(); renderMain();
     if (ssRole(w, d, slot) === 'top' && st !== 'skip') { toast('Суперсет: сразу следующее упражнение, без отдыха'); return; }
-    const nx = U.exs[id] || {}; const nrx = rxFor(id);
+    const nx = U.exs[id] || {}; const nrx = rxFor(id, slot);
     if (bw) toast(st === 'done' ? (nrx.target > rx.target ? `Записал. В следующий раз ${nrx.target} ${rx.time ? 'сек' : 'повторов'}.` : 'Записал.') : 'Записал. Чуть снизим планку.');
     else if (nx.note === 'up') toast(`Отлично! В следующий раз ${E.fmtW(nrx.w)} кг × ${nrx.target}.`);
     else if (nx.note === 'deload') toast('Три раза подряд не пошло — снизим вес на 10% и наберём заново. Это нормально.', 4200);
     else if (nx.note === 'down') toast(`Подобрал вес под твою силу: ${E.fmtW(nrx.w)} кг.`);
+    else if (nx.note === 'ceil') toast('Ты перерос(ла) это упражнение: повторы на максимуме, а следующий вес — слишком большой шаг. Пока уберу его из подбора на 2 месяца, дам что-то потяжелее.', 5200);
+    else if (nx.note === 'floor') toast('Даже самый лёгкий вес тут пока тяжеловат — это нормально. Нажми ⇄ и возьми другое упражнение. В подбор оно вернётся через 2 месяца.', 5200);
     else if (st === 'done' && nrx.target > rx.target) toast(`Записал. В следующий раз ${E.fmtW(nrx.w)} кг × ${nrx.target}.`);
     else toast('Записал. Повтори то же самое в следующий раз.');
   });
@@ -441,25 +473,162 @@ function commitResult(slot, r) {
   const old = w.res[d][slot];
   const before = old ? old.prev : (U.exs[id] ? { ...U.exs[id] } : null);
   if (before) U.exs[id] = { ...before }; else delete U.exs[id];
-  const rxNow = rxFor(id);
+  const rxNow = rxFor(id, slot); if (r.test) rxNow.fat = (rxNow.fat || 1) * 0.93;
   U.exs[id] = E.applyResult(U.exs[id], e, r.s.map(([w, n]) => ({ w, r: n })), r.st, r.f, rxNow);
+  if (U.exs[id].note === 'floor') { U.profile.tooHeavy = { ...(U.profile.tooHeavy || {}), [id]: E.today() }; } // 8 недель не подбираем
+  if (U.exs[id].note === 'ceil') { U.profile.outgrown = { ...(U.profile.outgrown || {}), [id]: E.today() }; }
   if (w.deload && before) { const k = U.exs[id]; Object.assign(k, { w: before.w, reps: before.reps, fails: before.fails, bonus: before.bonus }); delete k.note; } // в разгрузку не прогрессируем
   w.res[d][slot] = { ...r, prev: before };
   U.logs = U.logs.filter(l => !(l.wk === w.key && l.day === d && l.slot === slot));
   // дата — того дня недели, который отмечаешь (если он уже прошёл), иначе сегодня
   const dd = E.ymd(E.dateOfDay(w.key, d)); const ld = dd < E.today() ? dd : E.today();
-  U.logs.push({ d: ld, wk: w.key, day: d, slot, ex: id, s: r.s, st: r.st, f: r.f || null, t: Date.now(), ...(r.rir != null ? { rir: r.rir } : {}) });
+  U.logs.push({ d: ld, wk: w.key, day: d, slot, ex: id, s: [...(r.test || []).map(x => [x.w, x.r]), ...r.s], st: r.st, ...(r.test ? { nt: r.test.length } : {}), f: r.f || null, t: Date.now(), ...(r.rir != null ? { rir: r.rir } : {}) });
   U.logs.sort((a, b) => a.d.localeCompare(b.d) || (a.t || 0) - (b.t || 0));
   if (ld === E.today() && r.st !== 'skip') U.liveAt = Date.now();
-  checkGoals(); updChalVals(); onEvent('result', { ex: id, r, day: d });
+  // всё, что случилось из-за этой отметки (ачивки, цели, посты), запоминаем — чтобы «Сбросить» вернул как было
+  const fx = { ach: [...(old?.fx?.ach || [])], posts: [...(old?.fx?.posts || [])], goals: [...(old?.fx?.goals || [])], t: old?.fx?.t || Date.now() };
+  w.res[d][slot].fx = fx; ui.fx = fx;
+  try { checkGoals(); updChalVals(); onEvent('result', { ex: id, r, day: d }); } finally { ui.fx = null; }
   save();
 }
 function undoResult(slot) {
   const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const old = w.res[d]?.[slot]; if (!old) return;
+  const lvBefore = levelOf().n;
   if (old.prev) U.exs[id] = old.prev; else delete U.exs[id];
   delete w.res[d][slot];
   U.logs = U.logs.filter(l => !(l.wk === w.key && l.day === d && l.slot === slot));
+  const fx = old.fx || {}; const gone = [];
+  for (const a of fx.ach || []) if (U.ach?.[a]) { delete U.ach[a]; gone.push(a); }
+  for (const g of U.goals || []) if (g.doneAt && g.doneT && g.doneT === fx.t) { delete g.doneAt; delete g.doneT; }
+  fx.reverted = true; for (const pid of fx.posts || []) delPost(pid);
+  if (w.posted?.[d] && !dayDone(w, d)) delete w.posted[d];
+  updChalVals();
+  // если ачивка всё ещё заслужена другими тренировками — вернётся сама, но тихо
+  window.__silent = true; toastMute = true; try { checkAch(); } finally { window.__silent = false; toastMute = false; }
+  const back = gone.filter(a => U.ach?.[a]); const lost = gone.filter(a => !U.ach?.[a]);
+  const L = levelOf(); if (U.lvl > L.n) U.lvl = L.n;
   save(); renderMain();
+  const parts = ['результат и вес на следующий раз'];
+  if (lost.length) parts.push(lost.length === 1 ? `ачивка «${ACH.find(a => a[0] === lost[0])?.[2]}»` : `${lost.length} ачивки`);
+  if ((fx.posts || []).length) parts.push(fx.posts.length > 1 ? 'посты в ленте' : 'пост в ленте');
+  if (L.n < lvBefore) parts.push(`уровень ${L.n}`);
+  toast(`Отменил: ${parts.join(', ')}.`, 3400);
+}
+function delPost(id) { if (!store.remote?.del) return; store.remote.del('feed', id).catch(e => console.warn('del', e)); if (ui.feed) { ui.feed = ui.feed.filter(x => x.id !== id); } }
+
+function openWeightSheet() {
+  const el = openSheet(`<h2 class="sheet-title">Вес тела</h2><p class="muted small">Последний раз: ${E.fmtW(U.profile.weight || 0)} кг${U.body?.length ? ', ' + fmtDate(U.body[U.body.length - 1].d) : ''}.</p>
+    <label class="field"><span>Сегодня, кг</span><input id="wIn" inputmode="decimal" value="${E.fmtW(U.profile.weight || '')}"></label>
+    <button class="btn primary big" id="wSave">Сохранить</button>`);
+  $('#wSave', el).addEventListener('click', () => {
+    const v = parseFloat($('#wIn', el).value.replace(',', '.')); if (!(v > 25 && v < 300)) return toast('Впиши вес в килограммах');
+    const t = E.today(); U.body = (U.body || []).filter(b => b.d !== t); U.body.push({ d: t, w: v }); U.body.sort((a, b) => a.d.localeCompare(b.d));
+    U.profile.weight = v; U.wAsk = t.slice(0, 7); checkGoals(); save(); closeSheet(); renderMain(); toast('Вес записан');
+  });
+}
+/* ---------- тест упражнения: лесенка пробных подходов ---------- */
+const FEEL_T = { easy: 'легко', ok: 'нормально', hard: 'тяжело' };
+function openTest(slot) {
+  const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const e = E.exById[id]; if (!e) return;
+  const rx = rxFor(id, slot); const steps = [];
+  let cur = { w: E.testStart(U.profile, e, U.exs[id], { exs: U.exs, fat: rx.fat }), r: E.TEST_REPS }; let res = null;
+  const step = v => e.eq === 'db' ? (v < 10 ? 1 : 2) : e.eq === 'kb' ? 4 : 2.5;
+  const el = openSheet('<div id="testBox"></div>', 'tall');
+  const box = $('#testBox', el);
+  const draw = () => {
+    const all = [...steps, ...(res ? [] : [cur])]; const top = Math.max(...all.map(x => x.w), 1);
+    const rung = (x, i, now) => `<li class="rung ${now ? 'now' : 'f-' + x.f}" style="--k:${Math.max(0.34, x.w / top).toFixed(3)}">
+        <span class="rn">${i + 1}</span>
+        <span class="rbar"><span class="rfill"></span><b>${E.fmtW(x.w)}<em>кг</em> × ${x.r}</b>${now ? '' : `<i>${FEEL_T[x.f]}</i>`}</span></li>`;
+    box.innerHTML = `<h2 class="sheet-title">Тест: ${esc(e.name)}</h2>
+      ${res ? '' : `<div class="test-note"><b>Ищем твой рабочий вес.</b> Делай подход по ${E.TEST_REPS} раз и честно отмечай, как было. «Тяжело» — это когда мог бы ещё 1–2 раза, не до отказа: на нём остановимся. Отдыхай между подходами 1,5–2 минуты.${rx.fat < 1 ? ' Мышцы уже уставшие — это учтём.' : ''}</div>`}
+      <ol class="ladder">${steps.map((x, i) => rung(x, i)).join('')}${res ? '' : rung(cur, steps.length, true)}</ol>
+      ${res ? `<div class="test-res">
+          <small>Твой рабочий вес</small>
+          <b>${E.fmtW(res.w)}<em>кг</em> × ${rx.target}</b>
+          <p>${weightLabel(e)[0].toUpperCase() + weightLabel(e).slice(1)}. Максимум на 1 раз ≈ ${E.fmtW(Math.round(res.e1rm))} кг. Дальше вес будет подстраиваться по твоим тренировкам.</p>
+        </div>
+        <button class="btn primary big" data-work>Сделать рабочие подходы</button>
+        <button class="btn ghost big" data-only>Хватит, засчитать тест как упражнение</button>
+        <button class="link test-back" data-back1>Вернуться к тесту</button>`
+      : `<div class="test-in">
+          <div class="step" data-f="w"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="decimal" value="${E.fmtW(cur.w)}"><button type="button" data-d="1">${ic('plus')}</button><small>кг</small></div>
+          <div class="step" data-f="r"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="numeric" value="${cur.r}"><button type="button" data-d="1">${ic('plus')}</button><small>раз</small></div>
+        </div>
+        <p class="sub">Подход ${steps.length + 1} из ${E.TEST_MAX} максимум. Как было?</p>
+        <div class="feel3">${['easy', 'ok', 'hard'].map(f => `<button data-tf="${f}" class="tf-${f}"><b>${{ easy: 'Легко', ok: 'Нормально', hard: 'Тяжело' }[f]}</b><small>${{ easy: 'мог бы ещё 4+', ok: 'ещё 2–3', hard: 'ещё 1–2, стоп' }[f]}</small></button>`).join('')}</div>
+        ${steps.length ? '<button class="link test-back" data-undo1>Отменить последний подход</button>' : ''}`}`;
+  };
+  const read = () => { const v = $('[data-f="w"] input', box), r = $('[data-f="r"] input', box); cur = { w: parseFloat(v.value.replace(',', '.')) || 0, r: parseInt(r.value) || 0 }; };
+  const finish = () => { res = E.testResult(U.profile, e, steps, rx, rx.fat); if (res) { U.exs[id] = E.seedState(U.exs[id], e, res.e1rm, rx); save(); } draw(); };
+  box.addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.d) { const f = b.parentElement.dataset.f; read(); if (f === 'w') cur.w = Math.max(0, Math.round((cur.w + +b.dataset.d * step(cur.w)) * 10) / 10); else cur.r = Math.max(1, cur.r + +b.dataset.d); draw(); return; }
+    if (b.dataset.tf) {
+      read(); if (!(cur.r > 0)) return toast('Впиши, сколько раз получилось');
+      const f = cur.r < E.TEST_REPS - 1 ? 'hard' : b.dataset.tf; // не дотянул до 7 — это уже «тяжело»
+      steps.push({ w: cur.w, r: cur.r, f });
+      const next = E.testNext(U.profile, e, steps);
+      if (next == null) finish(); else { cur = { w: next, r: E.TEST_REPS }; draw(); }
+      return;
+    }
+    if (b.dataset.undo1 !== undefined) { cur = steps.pop(); delete cur.f; draw(); return; }
+    if (b.dataset.back1 !== undefined) { cur = steps.pop(); delete cur.f; res = null; draw(); return; }
+    if (b.dataset.work !== undefined) { closeSheet(); setTimeout(() => openLog(slot, 'done', { test: steps, sets: 2 }), 260); return; }
+    if (b.dataset.only !== undefined) { closeSheet(); commitResult(slot, { st: 'done', s: [], f: 'hard', test: steps }); renderMain(); toast(`Записал тест. В следующий раз ${E.fmtW(rxFor(id, slot).w)} кг × ${rx.target}.`); }
+  });
+  draw();
+}
+/* «Знаю свой вес» — сразу настраиваем упражнение под человека */
+function openKnown(slot) {
+  const w = ensureWeek(); const d = ui.day; const id = w.ex[d][slot]; const e = E.exById[id]; if (!e) return;
+  const rx = rxFor(id, slot); const st = U.exs[id];
+  const el = openSheet(`<h2 class="sheet-title">${esc(e.name)}</h2>
+    <p class="muted small">Вес, с которым ты обычно делаешь рабочие подходы, и сколько раз получается. ${esc(weightLabel(e))[0].toUpperCase() + esc(weightLabel(e)).slice(1)}.</p>
+    <div class="test-in">
+      <div class="step" data-f="w"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="decimal" value="${E.fmtW(st?.okW || st?.w || rx.w || 0)}"><button type="button" data-d="1">${ic('plus')}</button><small>кг</small></div>
+      <div class="step" data-f="r"><button type="button" data-d="-1">${ic('minus')}</button><input inputmode="numeric" value="${rx.target || 10}"><button type="button" data-d="1">${ic('plus')}</button><small>раз</small></div>
+    </div>
+    <button class="btn primary big" id="kSave">Сохранить</button>`);
+  const step = v => e.eq === 'db' ? (v < 10 ? 1 : 2) : e.eq === 'kb' ? 4 : 2.5;
+  el.addEventListener('click', ev => { const b = ev.target.closest('button[data-d]'); if (!b) return; const inp = $('input', b.parentElement); const v = parseFloat(inp.value.replace(',', '.')) || 0;
+    inp.value = b.parentElement.dataset.f === 'w' ? E.fmtW(Math.max(0, Math.round((v + +b.dataset.d * step(v)) * 10) / 10)) : Math.max(1, v + +b.dataset.d); });
+  $('#kSave', el).addEventListener('click', () => {
+    const kw = parseFloat($('[data-f="w"] input', el).value.replace(',', '.')) || 0, kr = parseInt($('[data-f="r"] input', el).value) || 0;
+    if (!(kw > 0 && kr > 0)) return toast('Впиши вес и повторы');
+    U.exs[id] = E.knownState(st, e, kw, kr, rx); save(); closeSheet(); renderMain();
+    toast(`Готово: ${E.fmtW(rxFor(id, slot).w)} кг × ${rx.target}. Дальше подстроюсь по тренировкам.`, 3600);
+  });
+}
+/* ✕ на карточке: убрать совсем, пропустить или заменить */
+function openSkip(slot) {
+  const w = ensureWeek(); const d = ui.day; const e = E.exById[w.ex[d][slot]]; if (!e) return;
+  const el = openSheet(`<h2 class="sheet-title">${esc(e.name)}</h2><p class="muted small">Что сделать с упражнением сегодня?</p>
+    <div class="choice">
+      <button class="btn soft" data-c="rm">${ic('x')}<span>Убрать из тренировки<small>Исчезнет из плана на сегодня. Можно добавить своё вместо него.</small></span></button>
+      <button class="btn ghost" data-c="skip">${ic('skipf')}<span>Пропустить<small>Останется в плане с пометкой «пропущено».</small></span></button>
+      <button class="btn ghost" data-c="swap">${ic('shuffle')}<span>Заменить<small>Другое упражнение на ту же мышцу.</small></span></button>
+    </div>`);
+  el.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-c]'); if (!b) return; const c = b.dataset.c; closeSheet();
+    if (c === 'rm') { removeSlot(ensureWeek(), d, slot); save(); renderMain(); toast('Убрал из тренировки'); }
+    else if (c === 'skip') { commitResult(slot, { st: 'skip', s: [], f: null }); renderMain(); }
+    else setTimeout(() => $(`.ex[data-slot="${slot}"] [data-act="swap"]`)?.click(), 260);
+  });
+}
+/* проверка на опечатку: подозрительно большой вес или повторы */
+function suspicious(e, rx, sets) {
+  const ws = sets.filter(x => x[1] > 0); if (!ws.length) return null;
+  const maxR = Math.max(...ws.map(x => x[1]));
+  if (rx.time) return maxR > 600 ? `${maxR} секунд` : null;
+  if (maxR > (rx.bw ? 100 : 50)) return `${maxR} повторов в подходе`;
+  if (rx.bw) { const mw = Math.max(0, ...ws.map(x => x[0])); return mw > Math.max(60, (+U.profile.weight || 80)) ? `+${E.fmtW(mw)} кг` : null; }
+  const wsW = ws.filter(x => x[0] > 0); if (!wsW.length) return null;
+  const maxW = Math.max(...wsW.map(x => x[0])); const cur = Math.max(...wsW.map(([w, r]) => S.e1rm(w, Math.min(r, S.MAX_REPS))));
+  const st = U.exs[e.id]; const ref = st?.best || st?.e1rm || (rx.w ? S.e1rm(rx.w, Math.min(rx.target || 8, S.MAX_REPS)) : 0);
+  if (ref > 0 && cur > ref * 1.6 && cur - ref >= 15) return `${E.fmtW(maxW)} кг`;
+  if (maxW > 350) return `${E.fmtW(maxW)} кг`;
+  return null;
 }
 
 /* ---------- инфо об упражнении ---------- */
@@ -497,10 +666,13 @@ function infoTools(e, slot) {
     <label class="field"><span>Заметка (видно на карточке)</span><textarea id="noteTxt" rows="2" maxlength="140" placeholder="Например: сиденье на 4-ю дырку">${esc(n.text || '')}</textarea></label>
     ${E.isPlatform(e) ? `<label class="field"><span>Собственный вес тренажёра (платформа, каретка), кг — если знаешь</span><input id="platW" inputmode="decimal" value="${n.plat || ''}" placeholder="например 50"></label><p class="hint">Вписывай в подходы только блины. Платформа учтётся в тоннаже и итогах.</p>` : ''}
     <button class="btn soft" id="noteSave">Сохранить заметку</button>
+    ${weighted && slot != null ? `<div class="itools-row"><button class="btn ghost" data-itest>${ic('ladder')} Пройти тест заново</button><button class="btn ghost" data-iknown>Мой рабочий вес</button></div>` : ''}
   </div>`;
 }
 function bindInfoTools(e, slot) {
   const el = $('#sheet'); if (!el) return;
+  $('[data-itest]', el)?.addEventListener('click', () => openTest(slot));
+  $('[data-iknown]', el)?.addEventListener('click', () => openKnown(slot));
   el.querySelectorAll('[data-pref]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.pref, other = k === 'fav' ? 'ban' : 'fav'; const p = U.profile;
     p[k] = p[k] || []; p[other] = (p[other] || []).filter(x => x !== e.id);
@@ -577,6 +749,7 @@ function renderProgress() {
       <div><b>${records}</b><small>${plural(records, 'упражнение', 'упражнения', 'упражнений')} с ростом</small></div>
     </section>
     ${levelPanel()}
+    ${strengthPanel()}
     ${goalsPanel()}
     ${musclePanel()}
     ${monthAgoPanel()}
@@ -656,11 +829,11 @@ function renderFriend(slug) {
   $('.top', app).innerHTML = `<button class="icon-btn" data-back>${ic('back')}</button>${avaHtml(f, 'big')}<div class="grow"><h1 class="h-sub">${esc(f.name)}</h1><p class="muted small">${f.goal ? E.GOALS[f.goal]?.name : ''}${f.stats ? ` · серия ${f.stats.streak} нед.` : ''}</p></div>`;
   $('.csub', app)?.classList.add('hidden');
   const ach = ACH.filter(a => f.ach?.[a[0]]);
-  const gs = groupScores(f);
+  const gs = strengthOf(f);
   box.innerHTML = `${f.status || f.favEx ? `<section class="panel">${f.status ? `<p class="pstatus">«${esc(f.status)}»</p>` : ''}${f.favEx && E.exById[f.favEx] ? `<div class="kv"><span>Любимое упражнение</span><b>${esc(E.exById[f.favEx].name)}</b></div>` : ''}${f.level ? `<div class="kv"><span>Уровень</span><b>${f.level.n} · ${esc(f.level.name)}</b></div>` : ''}</section>` : ''}
     ${compareHtml(f)}
     ${ach.length ? `<section class="panel"><h2 class="h2">Ачивки · ${ach.length}</h2><div class="ach-row">${ach.map(a => `<span title="${esc(a[2])}">${a[1]}</span>`).join('')}</div></section>` : ''}
-    <section class="panel"><h2 class="h2">Сила по группам</h2><div class="gbars">${RATE_GROUPS.map(g => `<div><span>${E.GROUP_SHORT[g]}</span><i><em style="width:${Math.min(100, (gs[g]?.v || 0) / 1.6)}%"></em></i><b>${gs[g]?.v || '—'}</b></div>`).join('')}</div></section>
+    <section class="panel"><div class="panel-h"><h2 class="h2">Сила${gs.all ? ': ' + tierTxt(gs.all.s) : ''}</h2><button class="link" data-act="idxHelp">Как считается?</button></div>${gs.noWeight ? '<p class="muted small">Не указан вес в анкете — уровень не посчитать.</p>' : strengthBars(gs)}</section>
     <section class="panel"><h2 class="h2">Рекорды</h2>${recs.length ? `<div class="recs">${recs.map(([id, r]) => `<div class="rec"><span>${esc(E.exById[id]?.name || id)}</span><b>${E.fmtW(r.w)}<em>кг</em> × ${r.r}</b></div>`).join('')}</div>` : '<p class="muted small">Пока без рекордов.</p>'}</section>
     <section class="panel"><h2 class="h2">Что делал в зале</h2>${dates.length ? dates.map(d => `<div class="fday"><p class="fday-d">${fmtDate(d)}</p>${byDate[d].map(l => `<p class="fday-l"><span>${esc(E.exById[l.ex]?.name || l.ex)}</span><b>${l.s.map(([w, r]) => w ? `${E.fmtW(w)}×${r}` : r).join(', ')}</b></p>`).join('')}</div>`).join('') : '<p class="muted small">Пока пусто.</p>'}</section>`;
 }
@@ -811,7 +984,7 @@ app.addEventListener('click', ev => {
     case 'part': openLog(slot, 'part'); break;
     case 'edit': openLog(slot, 'edit'); break;
     case 'undo': undoResult(slot); break;
-    case 'skip': commitResult(slot, { st: 'skip', s: [], f: null }); renderMain(); break;
+    case 'skip': openSkip(slot); break;
     case 'swap': {
       const was = w.ex[ui.day][slot]; const sc = U.profile.swapc = U.profile.swapc || {}; sc[was] = (sc[was] || 0) + 1;
       if (sc[was] === 3) setTimeout(() => toast(`Заметил, что ты часто меняешь «${E.exById[was]?.name}» — буду предлагать реже`, 3600), 2800);
@@ -827,10 +1000,15 @@ app.addEventListener('click', ev => {
       toast(r.none ? 'Другого снаряда на эту мышцу не нашлось' : `Занято — вот на другом снаряде: ${E.exById[r.id].name}`, 3200); break;
     }
     case 'plates': openPlates(w.ex[ui.day][slot]); break;
+    case 'test': openTest(slot); break;
+    case 'known': openKnown(slot); break;
+    case 'fatNo': U.fatAsk = w.key; save(); renderMain(); break;
     case 'well': openWell(); break;
     case 'deloadOn': w.deload = true; save(); renderMain(); toast('Лёгкая неделя включена'); break;
     case 'deloadNo': w.deloadAsk = false; save(); renderMain(); break;
     case 'deloadOff': w.deload = false; w.deloadAsk = false; save(); renderMain(); break;
+    case 'wNo': U.wAsk = E.today().slice(0, 7); save(); renderMain(); break;
+    case 'wAsk': openWeightSheet(); break;
     case 'injOff': U.profile.tmpInj = { ...U.profile.tmpInj, until: E.ymd(new Date(Date.now() - 864e5)) }; delete U.weeks[E.weekKey()]; ensureWeek(); save(); renderMain(); toast('Отлично! Первые две недели веса на это место будут чуть ниже'); break;
     case 'gym': openGym(); break;
     case 'pause': openPause(); break;
@@ -1181,7 +1359,7 @@ function openGoalForm(dr) {
 function checkGoals() {
   for (const g of U.goals || []) {
     if (g.doneAt) continue; const now = goalNow(g); const down = g.type === 'body' && g.target < g.start;
-    if (down ? now <= g.target : now >= g.target) { g.doneAt = E.today(); toast(`Цель достигнута: ${goalTitle(g)}! 🎉`, 4000); onEvent('goal', { title: goalTitle(g) }); }
+    if (down ? now <= g.target : now >= g.target) { g.doneAt = E.today(); if (ui.fx) g.doneT = ui.fx.t; toast(`Цель достигнута: ${goalTitle(g)}! 🎉`, 4000); onEvent('goal', { title: goalTitle(g) }); }
   }
 }
 function customPanel() {
@@ -1254,36 +1432,66 @@ function myStats() {
   const inWk = ds.filter(d => E.weekKey(new Date(d + 'T12:00')) === wk), inM = ds.filter(d => d.startsWith(mk)), inPM = ds.filter(d => d.startsWith(pm));
   const pd = new Date(); pd.setDate(pd.getDate() - 7); const pwk = E.weekKey(pd); const inPW = ds.filter(d => E.weekKey(new Date(d + 'T12:00')) === pwk);
   const st = streakWeeks(); U.stats = U.stats || {}; if (st > (U.stats.maxStreak || 0)) U.stats.maxStreak = st;
-  return { wk, mk, pm, pwk, wkWorkouts: inWk.length, wkTon: inWk.reduce((a, d) => a + dayTonnage(d), 0), pwWorkouts: inPW.length, pwTon: inPW.reduce((a, d) => a + dayTonnage(d), 0), mWorkouts: inM.length, mTon: inM.reduce((a, d) => a + dayTonnage(d), 0), mProg: progressPct(mk), pmProg: progressPct(pm), pmWorkouts: inPM.length, streak: st, maxStreak: U.stats.maxStreak || st, maxTon: Math.max(0, ...ds.map(dayTonnage)) };
+  const p4 = prog4();
+  return { p4: p4.p, p4n: p4.n, wk, mk, pm, pwk, wkWorkouts: inWk.length, wkTon: inWk.reduce((a, d) => a + dayTonnage(d), 0), pwWorkouts: inPW.length, pwTon: inPW.reduce((a, d) => a + dayTonnage(d), 0), mWorkouts: inM.length, mTon: inM.reduce((a, d) => a + dayTonnage(d), 0), mProg: progressPct(mk), pmProg: progressPct(pm), pmWorkouts: inPM.length, streak: st, maxStreak: U.stats.maxStreak || st, maxTon: Math.max(0, ...ds.map(dayTonnage)) };
 }
-store.extraPub = () => ({ liveAt: U?.liveAt || 0, status: U?.profile?.status || '', favEx: U?.profile?.favEx || topEx(), partner: U?.partner || null, chal: U?.chalVals || {}, level: U ? { n: levelOf().n, name: levelOf().name } : null, paused: !!(U && pauseNow()), stats: U ? myStats() : null, ach: U?.ach || {}, prof: U?.profile ? { sex: U.profile.sex, weight: U.profile.weight, birth: U.profile.birth || null, age: U.profile.age || null } : null });
+store.extraPub = () => ({ srec: U ? S.strengthRecords(U.logs, U.profile) : {}, liveAt: U?.liveAt || 0, status: U?.profile?.status || '', favEx: U?.profile?.favEx || topEx(), partner: U?.partner || null, chal: U?.chalVals || {}, level: U ? { n: levelOf().n, name: levelOf().name } : null, paused: !!(U && pauseNow()), stats: U ? myStats() : null, ach: U?.ach || {}, prof: U?.profile ? { sex: U.profile.sex, weight: U.profile.weight, birth: U.profile.birth || null, age: U.profile.age || null } : null });
 
-/* ---- силовой индекс ---- */
-const RATE_GROUPS = ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'quads', 'hams', 'abs'];
-const BW_NORM = { back: 10, chest: 25, triceps: 15, abs: 20, biceps: 12, shoulders: 15 };
-function indexFor(person, id, rec) {
-  const e = E.exById[id]; if (!e || !person.prof) return 0;
-  if (E.isTimed(e)) return rec.r / 60 * 100;
-  if (E.isBodyweight(e) || !rec.w) return rec.r / (BW_NORM[e.g] || 20) * 100;
-  return E.epley(rec.w, rec.r) / E.estimate1RM({ ...person.prof, level: 'i' }, e, 'i') * 100;
-}
-/* в индекс идут только свободные веса и упражнения с весом тела:
-   у тренажёров и блоков своя шкала в каждом зале, их сравниваем в «Кг» */
-function indexable(e) {
-  if (!e) return false;
-  if (/Smith|Leverage/.test(e.id)) return false;
-  if (['bb', 'ez', 'db', 'kb'].includes(e.eq)) return true;
-  return E.isBodyweight(e) || E.isTimed(e);
-}
-function groupScores(person) {
-  const out = {};
-  for (const [id, rec] of Object.entries(person.records || {})) {
-    const e = E.exById[id]; if (!indexable(e)) continue; const g = e.g; const v = indexFor(person, id, rec);
-    if (!out[g] || v > out[g].v) out[g] = { v: Math.round(v), id, rec };
+/* ---- сила: уровни по нормам Strength Level (js/strength.js) ---- */
+const TIER_SHORT = ['Нов.', 'Нач.', 'Сред.', 'Прод.', 'Элита'];
+// лучшие «силовые» подходы: свои — из всего журнала; у друзей новая версия присылает их сама (srec),
+// у старой берём рекорды и последние записи
+function strengthRecs(person) {
+  if (U && person.slug === store.me) return S.strengthRecords(U.logs, U.profile);
+  if (person.srec) return person.srec;
+  const prof = person.prof || {}; const out = S.strengthRecords(person.recent || [], prof);
+  for (const [id, r] of Object.entries(person.records || {})) {
+    const x = S.liftScore(id, prof, r.w, r.r); const y = out[id] && S.liftScore(id, prof, out[id].w, out[id].r);
+    if (x && (!y || x.v > y.v)) out[id] = r;
   }
-  const have = RATE_GROUPS.filter(g => out[g]?.v > 0);
-  out.all = { v: have.length >= 3 ? Math.round(have.reduce((a, g) => a + out[g].v, 0) / have.length) : 0, n: have.length };
   return out;
+}
+function strengthOf(person) {
+  const prof = U && person.slug === store.me ? U.profile : person.prof;
+  return S.personStrength(prof, strengthRecs(person));
+}
+const tierTxt = (s, short) => { const t = S.tierOf(s); if (!t) return '—'; return short ? TIER_SHORT[t.i] : t.name; };
+const tierVal = s => { const t = S.tierOf(s); return t ? `<span class="tier t${t.i}">${t.name}${t.next ? `<small>${t.pct}%</small>` : ''}</span>` : '—'; };
+const setTxt = rec => rec ? `${rec.w ? E.fmtW(rec.w) + ' кг × ' : ''}${rec.r}${rec.w ? '' : ' раз'}` : '';
+function strengthBars(st) {
+  return `<div class="gbars">${S.RGROUPS.map(g => { const x = st.groups[g];
+    return `<div><span>${S.RGROUP_NAME[g]}</span><i><em class="t${S.tierOf(x?.s)?.i ?? 0}" style="width:${x ? Math.min(100, x.s / 6 * 100) : 0}%"></em></i><b>${x ? tierTxt(x.s, true) : '—'}</b></div>`; }).join('')}</div>`;
+}
+/* своя сила — на экране «Прогресс» */
+function strengthPanel() {
+  const st = strengthOf({ slug: store.me });
+  const all = st.all; const t = all && S.tierOf(all.s);
+  return `<section class="panel"><div class="panel-h"><h2 class="h2">Моя сила</h2><button class="link" data-act="idxHelp">Как считается?</button></div>
+    ${st.noWeight ? '<p class="muted small">Впиши свой вес ниже — без него не с чем сравнивать.</p>'
+      : `${t ? `<p class="tier-big t${t.i}"><b>${t.name}</b>${t.next ? `<span>${t.pct}% до уровня «${t.next}»</span>` : '<span>Высший уровень</span>'}</p>` : `<p class="muted small">Общий уровень появится, когда будут результаты в 3 группах из 6. Сейчас: ${st.n}.</p>`}
+      ${strengthBars(st)}
+      <p class="muted small">Считаются только базовые упражнения со штангой, гантелями и своим весом — у них есть общие нормы.</p>`}
+    ${weightStale() ? `<p class="hint">Вес в анкете не обновлялся больше месяца. От него зависят нормы — запиши свежий вес в блоке «Вес тела».</p>` : ''}
+  </section>`;
+}
+function fatigueHigh() {
+  const from = E.ymd(new Date(Date.now() - 14 * 864e5)); const ls = U.logs.filter(l => l.d >= from && l.st !== 'skip' && !l.nt);
+  // «не всё» весит полностью, «тяжело» — наполовину: тяжело работать — нормально, а вот постоянно не доделывать — сигнал
+  const sc = ls.reduce((a, l) => a + (l.st === 'part' ? 0.7 : l.f === 'hard' ? 0.35 : 0), 0);
+  return ls.length >= 8 && sc / ls.length >= 0.45;
+}
+function weightStale() { const b = U.body || []; const last = b.length ? b[b.length - 1].d : null; return !last || (new Date(E.today()) - new Date(last)) / 864e5 > 31; }
+
+/* рост за 4 недели: лучший результат в последние 28 дней против лучшего до них */
+function prog4() {
+  const cut = E.ymd(new Date(Date.now() - 28 * 864e5)); const before = {}, recent = {}; const bw = +U.profile?.weight || 75;
+  for (const l of U.logs) { if (l.st === 'skip') continue; const e = E.exById[l.ex]; if (!e) continue;
+    for (const [w, r] of l.s || []) { if (!(r > 0)) continue;
+      let v = null;
+      if (E.isTimed(e)) v = r; else if (E.isBodyweight(e)) v = (bw + (w || 0)) * (1 + r / 30); else if (w > 0 && r <= S.MAX_REPS) v = S.e1rm(w, r);
+      if (!(v > 0)) continue; const m = l.d < cut ? before : recent; m[l.ex] = Math.max(m[l.ex] || 0, v); } }
+  const rs = Object.keys(recent).filter(id => before[id] > 0).map(id => recent[id] / before[id] - 1);
+  return { p: rs.length ? Math.round(rs.reduce((a, b) => a + b, 0) / rs.length * 1000) / 10 : 0, n: rs.length };
 }
 
 /* ---- ачивки ---- */
@@ -1319,7 +1527,7 @@ function checkAch(extra = {}) {
   U.ach = U.ach || {}; U.stats = U.stats || {};
   const ds = workoutDates(); const got = [];
   const has = id => !!U.ach[id];
-  const give = id => { if (!has(id)) { U.ach[id] = E.today(); got.push(id); } };
+  const give = id => { if (!has(id)) { U.ach[id] = E.today(); got.push(id); if (ui.fx) ui.fx.ach.push(id); } };
   if (ds.length >= 1) give('first'); if (ds.length >= 10) give('w10'); if (ds.length >= 50) give('w50'); if (ds.length >= 100) give('w100');
   const legDays = new Set(U.logs.filter(l => l.st !== 'skip' && ['quads', 'hams'].includes(E.exById[l.ex]?.g)).map(l => l.d)); if (legDays.size >= 8) give('legs8');
   if (U.logs.some(l => l.st !== 'skip' && (l.s || []).some(([w]) => w >= 100))) give('s100');
@@ -1328,7 +1536,7 @@ function checkAch(extra = {}) {
   if ((U.stats.swaps || 0) >= 20) give('runner'); if (U.stats.fate) give('fate');
   const st = streakWeeks(); if (st >= 4) give('noexc'); if (st >= 12) give('noexc12');
   for (const l of U.logs) if (l.t && l.st !== 'skip') { const h = new Date(l.t).getHours(); if (h >= 22) give('owl'); if (h < 7) give('lark'); }
-  if ((U.stats.records || 0) >= 10) give('rec10'); if (U.stats.hardRecord) give('dozhal');
+  const rs = recordStats(); if (rs.n >= 10) give('rec10'); if (rs.hard) give('dozhal');
   if ((U.stats.warm || 0) >= 10) give('warm10');
   if ((U.goals || []).some(g => g.doneAt)) give('goal');
   if (Object.values(U.custom || {}).some(c => !c.deleted)) give('custom');
@@ -1350,7 +1558,9 @@ function achPanel() {
 const vb = (m, f) => U?.profile?.sex === 'f' ? f : m;
 async function feedPost(type, text, extra = {}) {
   if (!store.remote || window.__silent) return;
-  try { await store.post('feed', { type, text, reactions: {}, comments: [], ...extra }); } catch (e) { console.warn('feed', e); }
+  const fx = ui.fx;
+  try { const id = await store.post('feed', { type, text, reactions: {}, comments: [], ...extra });
+    if (fx && id) { if (fx.reverted) delPost(id); else { fx.posts.push(id); save(); } } } catch (e) { console.warn('feed', e); }
 }
 window.__onEvent = (type, data) => {
   U.stats = U.stats || {};
@@ -1359,11 +1569,10 @@ window.__onEvent = (type, data) => {
     // новый личный рекорд?
     const mine = U.logs.filter(l => l.ex === ex && l.st !== 'skip');
     if (mine.length > 1) {
-      const prev = mine.slice(0, -1); const cur = mine[mine.length - 1];
+      const cur = mine.reduce((a, b) => (b.t || 0) > (a.t || 0) ? b : a); const prev = mine.filter(l => l !== cur && l.d <= cur.d);
       const score = l => Math.max(0, ...(l.s || []).map(([w, rr]) => w > 0 ? E.epley(w, rr) : rr));
-      const pb = Math.max(...prev.map(score)); const cb = score(cur);
+      const pb = prev.length ? Math.max(...prev.map(score)) : Infinity; const cb = score(cur);
       if (cb > pb * 1.0001) {
-        U.stats.records = (U.stats.records || 0) + 1; if (r.f === 'hard') U.stats.hardRecord = true;
         setTimeout(() => { confetti(); toast(`🎉 Новый рекорд: ${e.name}!`, 3200); }, 350);
         const best = (cur.s || []).reduce((a, x) => (x[0] > 0 ? E.epley(x[0], x[1]) : x[1]) > (a[0] > 0 ? E.epley(a[0], a[1]) : a[1]) ? x : a, cur.s[0]);
         feedPost('record', `новый рекорд: ${e.name} — ${best[0] ? E.fmtW(best[0]) + ' кг × ' + best[1] : best[1] + ' повт.'}`, { ex });
@@ -1398,7 +1607,7 @@ const isLive = f => f.liveAt && Date.now() - f.liveAt < 90 * 60000;
 function topEx() { const c = {}; for (const l of U?.logs || []) if (l.st !== 'skip') c[l.ex] = (c[l.ex] || 0) + 1; return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || ''; }
 function personRow(f) {
   return `<button class="frow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}">
-      <span class="ava-wrap">${avaHtml(f)}${isLive(f) ? '<i class="ldot"></i>' : ''}</span><span class="fn">${esc(f.name)}${levelBadge(f.level)}${f.slug === store.me ? ' <small class="inl">(ты)</small>' : ''}
+      <span class="ava-wrap">${avaHtml(f)}${isLive(f) ? '<i class="ldot"></i>' : ''}</span><span class="fn"><span class="fnm">${esc(f.name)}${levelBadge(f.level)}${f.slug === store.me ? ' <small class="inl">(ты)</small>' : ''}</span>
       <small>${isLive(f) ? 'Сейчас в зале' : f.paused ? 'На паузе ❄️' : f.lastAt ? 'Тренировался ' + relDay(f.lastAt) : 'Ещё не тренировался'}${f.status ? ' · ' + esc(f.status) : ''}</small></span>
       <b class="fv">${f.workouts || 0}<small>${plural(f.workouts || 0, 'тренировка', 'тренировки', 'тренировок')}</small></b></button>`;
 }
@@ -1421,53 +1630,56 @@ async function loadCompany() {
     if (ui.sub?.friend) return renderFriend(ui.sub.friend);
     if (sub === 'rate') return renderRating(box, list);
     if (sub === 'chal') return renderChallenges(box, list);
-    box.innerHTML = list.length ? `<div class="flist">${list.map(personRow).join('')}</div>`
+    box.innerHTML = list.length ? `<div class="flist">${list.map(personRow).join('')}</div><section class="panel"><h2 class="h2">Зал славы</h2>${fameHtml(list)}</section>`
       : '<p class="muted">Пока никого. Скинь друзьям ссылку и код компании.</p>';
   } catch (e) { console.warn(e); box.innerHTML = `<p class="err">Не удалось загрузить. Проверь интернет и открой вкладку ещё раз.</p>`; }
 }
 function socialAch(list) {
   const t = E.today(); if (list.filter(f => f.lastAt === t).length >= 3 && workoutDates().includes(t)) checkAch({ give: ['gang'] });
   const me = list.find(f => f.slug === store.me); if (!me) return;
-  const sc = list.map(f => ({ f, s: groupScores(f) }));
-  if (list.length >= 2 && RATE_GROUPS.some(g => { const top = sc.slice().sort((a, b) => (b.s[g]?.v || 0) - (a.s[g]?.v || 0))[0]; return top.f.slug === store.me && top.s[g]?.v > 0; })) checkAch({ give: ['king'] });
+  const sc = list.map(f => ({ f, s: strengthOf(f) }));
+  if (list.length >= 2 && S.RGROUPS.some(g => { const top = sc.slice().sort((a, b) => (b.s.groups[g]?.s || 0) - (a.s.groups[g]?.s || 0))[0]; return top.f.slug === store.me && top.s.groups[g]?.s > 0; })) checkAch({ give: ['king'] });
   const prev = list.filter(f => f.stats?.pmProg > 0).sort((a, b) => b.stats.pmProg - a.stats.pmProg)[0];
   if (prev && prev.slug === store.me && list.length >= 2) checkAch({ give: ['month'] });
 }
 
 /* рейтинг */
 function renderRating(box, list) {
-  const mode = ui.rmode || 'idx'; const grp = ui.rgroup || 'all';
-  const modes = [['idx', 'Сила'], ['kg', 'Кг'], ['prog', 'Прогресс'], ['act', 'Активность'], ['fame', 'Зал славы']];
+  list = list.map(f => f.slug === store.me && U ? { ...f, stats: myStats() } : f); // свои цифры — всегда свежие
+  const mode = ['idx', 'prog', 'act'].includes(ui.rmode) ? ui.rmode : 'idx'; const grp = ui.rgroup === 'all' || S.RGROUPS.includes(ui.rgroup) ? ui.rgroup : 'all';
+  const modes = [['idx', 'Сила'], ['prog', 'Прогресс'], ['act', 'Активность']];
+  const names = arr => arr.map(x => esc(x.f.name)).join(', ');
   let body = '';
   if (mode === 'idx') {
-    const rows = list.map(f => ({ f, s: groupScores(f)[grp] })).filter(x => x.s?.v > 0).sort((a, b) => b.s.v - a.s.v);
-    body = `<div class="gchips">${[['all', 'Всё тело'], ...RATE_GROUPS.map(g => [g, E.GROUP_SHORT[g]])].map(([g, t]) => `<button data-rg="${g}" class="${grp === g ? 'on' : ''}">${t}</button>`).join('')}</div>
-      <p class="hint">100 — норма для твоего веса, пола и возраста. 120 — ты на 20% сильнее нормы. <button class="link" data-act="idxHelp">Как это считается?</button></p>
-      ${rows.length ? rows.map((x, i) => rateRow(i, x.f, `${x.s.v}`, grp === 'all' ? `среднее по ${x.s.n} ${plural(x.s.n, 'группе', 'группам', 'группам')} мышц из 8` : `${esc(E.exById[x.s.id]?.name || '')}: ${x.s.rec.w ? E.fmtW(x.s.rec.w) + ' кг × ' : ''}${x.s.rec.r}`)).join('') : (grp === 'all' ? '<p class="muted">Чтобы попасть в общий рейтинг, нужны результаты хотя бы в трёх группах мышц.</p>' : '<p class="muted">Пока нет результатов в этой группе.</p>')}`;
-  } else if (mode === 'kg') {
-    const cnt = {}; for (const f of list) for (const [id, r] of Object.entries(f.records || {})) if (r.w > 0) cnt[id] = (cnt[id] || 0) + 1;
-    const exs = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a] || (E.exById[b]?.staple ? 1 : 0) - (E.exById[a]?.staple ? 1 : 0)).slice(0, 14);
-    const ex = exs.includes(ui.rex) ? ui.rex : exs[0];
-    const rows = list.filter(f => f.records?.[ex]?.w > 0).sort((a, b) => b.records[ex].w - a.records[ex].w || b.records[ex].r - a.records[ex].r);
-    body = exs.length ? `<div class="gchips">${exs.map(id => `<button data-rex="${esc(id)}" class="${id === ex ? 'on' : ''}">${esc(E.exById[id]?.name || id)}</button>`).join('')}</div>
-      ${rows.map((f, i) => rateRow(i, f, `${E.fmtW(f.records[ex].w)} кг`, `× ${f.records[ex].r}, ${fmtDate(f.records[ex].d)}`)).join('')}` : '<p class="muted">Пока никто ничего не записал.</p>';
+    const all = list.map(f => { const st = strengthOf(f); return { f, st, x: grp === 'all' ? st.all : st.groups[grp] }; });
+    const rows = all.filter(r => r.x?.s > 0).sort((a, b) => b.x.s - a.x.s);
+    const noW = all.filter(r => r.st.noWeight); const none = all.filter(r => !r.st.noWeight && !(r.x?.s > 0));
+    body = `<div class="gchips">${[['all', 'Всё тело'], ...S.RGROUPS.map(g => [g, S.RGROUP_NAME[g]])].map(([g, t]) => `<button data-rg="${g}" class="${grp === g ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <p class="hint">Уровень — по мировым нормам для твоего веса, пола и возраста. Поэтому лёгкий и тяжёлый сравниваются честно. <button class="link" data-act="idxHelp">Как это считается?</button></p>
+      ${rows.map((x, i) => rateRow(i, x.f, tierVal(x.x.s), grp === 'all' ? `по ${x.x.n} из 6 групп мышц` : `${esc(E.exById[x.x.id]?.name || '')}: ${setTxt(x.x.rec)}`)).join('')}
+      ${!rows.length ? '<p class="muted">Пока ни у кого нет оценки.</p>' : ''}
+      ${none.length ? `<p class="muted small">Пока без оценки: ${names(none)} — ${grp === 'all' ? 'нужны базовые упражнения хотя бы в 3 группах из 6' : 'нет базовых упражнений на эту группу'}.</p>` : ''}
+      ${noW.length ? `<p class="muted small">Не указан вес в анкете: ${names(noW)}.</p>` : ''}`;
   } else if (mode === 'prog') {
-    const rows = list.filter(f => f.stats).sort((a, b) => (b.stats.mProg || 0) - (a.stats.mProg || 0));
+    const have = list.filter(f => f.stats && f.stats.p4 != null);
+    const rows = have.filter(f => f.stats.p4n > 0).sort((a, b) => b.stats.p4 - a.stats.p4);
+    const old = list.filter(f => f.stats && f.stats.p4 == null), fresh = have.filter(f => !(f.stats.p4n > 0));
     const pw = list.filter(f => f.stats?.pmProg > 0).sort((a, b) => b.stats.pmProg - a.stats.pmProg)[0];
     body = `${pw ? `<div class="winner">${avaHtml(pw)}<span>Король прошлого месяца<b>${esc(pw.name)}: +${E.fmtW(pw.stats.pmProg)}%</b></span><i>🏆</i></div>` : ''}
-      <p class="hint">Насколько в среднем выросли твои результаты в этом месяце. Новички тут часто обгоняют опытных.</p>
-      ${rows.map((f, i) => rateRow(i, f, `${f.stats.mProg > 0 ? '+' : ''}${E.fmtW(f.stats.mProg || 0)}%`, `${f.stats.mWorkouts} ${plural(f.stats.mWorkouts, 'тренировка', 'тренировки', 'тренировок')} в этом месяце`)).join('')}`;
-  } else if (mode === 'fame') {
-    body = fameHtml(list);
+      <p class="hint">На сколько процентов в среднем вырос твой лучший результат за последние 4 недели по сравнению со всем, что было раньше. Тут новичок легко обгонит опытного.</p>
+      ${rows.map((f, i) => rateRow(i, f, `${f.stats.p4 > 0 ? '+' : ''}${E.fmtW(f.stats.p4)}%`, `по ${f.stats.p4n} ${plural(f.stats.p4n, 'упражнению', 'упражнениям', 'упражнениям')}`)).join('')}
+      ${!rows.length ? '<p class="muted">Пока не с чем сравнивать: нужны упражнения, которые делал и раньше, и за последние 4 недели.</p>' : ''}
+      ${fresh.length ? `<p class="muted small">Пока не с чем сравнивать: ${esc(fresh.map(f => f.name).join(', '))}.</p>` : ''}
+      ${old.length ? `<p class="muted small">Нужно обновить приложение: ${esc(old.map(f => f.name).join(', '))}.</p>` : ''}`;
   } else {
     const rows = list.filter(f => f.stats).sort((a, b) => b.stats.wkWorkouts - a.stats.wkWorkouts || b.stats.wkTon - a.stats.wkTon);
     body = `<p class="hint">Тренировки на этой неделе, тоннаж (сколько всего поднял) и серия недель без пропусков.</p>
       ${rows.map((f, i) => rateRow(i, f, `${f.stats.wkWorkouts}`, `${(f.stats.wkTon || 0).toLocaleString('ru')} кг за неделю · серия ${f.stats.streak} нед.`)).join('')}`;
   }
-  box.innerHTML = `<div class="seg five rmodes">${modes.map(([k, t]) => `<button data-rmode="${k}" class="${mode === k ? 'on' : ''}">${t}</button>`).join('')}</div><section class="panel rate">${body}</section>`;
+  box.innerHTML = `<div class="seg three rmodes">${modes.map(([k, t]) => `<button data-rmode="${k}" class="${mode === k ? 'on' : ''}">${t}</button>`).join('')}</div><section class="panel rate">${body}</section>`;
 }
 function rateRow(i, f, val, sub) {
-  return `<button class="rrow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}"><span class="place p${i + 1}">${i < 3 ? ['🥇', '🥈', '🥉'][i] : i + 1}</span><span class="ava-wrap">${avaHtml(f)}${isLive(f) ? '<i class="ldot"></i>' : ''}</span><span class="fn">${esc(f.name)}${levelBadge(f.level)}<small>${sub}</small></span><b class="rv">${val}</b></button>`;
+  return `<button class="rrow ${f.slug === store.me ? 'me' : ''}" data-friend="${esc(f.slug)}"><span class="place p${i + 1}">${i < 3 ? ['🥇', '🥈', '🥉'][i] : i + 1}</span><span class="ava-wrap">${avaHtml(f)}${isLive(f) ? '<i class="ldot"></i>' : ''}</span><span class="fn"><span class="fnm">${esc(f.name)}${levelBadge(f.level)}</span><small>${sub}</small></span><b class="rv">${val}</b></button>`;
 }
 
 /* лента */
@@ -1626,9 +1838,17 @@ function weeksOkTotal() {
   for (const d of workoutDates()) { const k = E.weekKey(new Date(d + 'T12:00')); byW[k] = (byW[k] || 0) + 1; }
   return Object.values(byW).filter(n => n >= need).length;
 }
+/* сколько раз побит личный рекорд — считаем по журналу, поэтому отмена отметки сразу всё возвращает */
+function recordStats() {
+  const best = {}; let n = 0, hard = false;
+  for (const l of U.logs) { if (l.st === 'skip') continue; const v = Math.max(0, ...(l.s || []).map(([w, r]) => w > 0 ? E.epley(w, r) : r));
+    if (best[l.ex] != null && v > best[l.ex] * 1.0001) { n++; if (l.f === 'hard') hard = true; }
+    best[l.ex] = Math.max(best[l.ex] ?? 0, v); }
+  return { n, hard };
+}
 function xpOf() {
   const logs = U.logs.filter(l => l.st !== 'skip');
-  return workoutDates().length * 30 + logs.length * 3 + (U.stats?.records || 0) * 15 + Object.keys(U.ach || {}).length * 25 + (U.goals || []).filter(g => g.doneAt).length * 100 + weeksOkTotal() * 20;
+  return workoutDates().length * 30 + logs.length * 3 + recordStats().n * 15 + Object.keys(U.ach || {}).length * 25 + (U.goals || []).filter(g => g.doneAt).length * 100 + weeksOkTotal() * 20;
 }
 function levelOf(xp = xpOf()) {
   let i = 0; while (i < LEVELS.length - 1 && xp >= LEVELS[i + 1][1]) i++;
@@ -1977,15 +2197,15 @@ async function loadPartner() {
 /* сравнение с другом */
 function compareHtml(f) {
   const me = (ui.friends || []).find(x => x.slug === store.me); if (!me || f.slug === store.me) return '';
-  const a = groupScores(me), b = groupScores(f);
+  const A = strengthOf(me), B = strengthOf(f); const a = A.groups, b = B.groups;
   const common = Object.keys(me.records || {}).filter(id => f.records?.[id]).slice(0, 12);
   const sc = r => r.w > 0 ? E.epley(r.w, r.r) : r.r;
   return `<section class="panel"><h2 class="h2">Ты и ${esc(f.name)}</h2>
-    <p class="hint">Числа — индекс силы: 100 — норма для своего веса, пола и возраста. Нажми на мышцу — покажу, откуда число. <button class="link" data-act="idxHelp">Подробнее</button></p>
+    <p class="hint">Уровень по нормам для веса и пола каждого. Нажми на мышцу — покажу, по какому упражнению. <button class="link" data-act="idxHelp">Подробнее</button></p>
     <div class="vs-legend"><span><i class="me"></i>Ты</span><span><i class="th"></i>${esc(f.name)}</span></div>
-    <div class="vs">${RATE_GROUPS.map(g => { const x = a[g]?.v || 0, y = b[g]?.v || 0; const m = Math.max(x, y, 1);
-      const src = (sc, who) => sc ? `${who}: ${E.exById[sc.id]?.name} ${sc.rec.w ? E.fmtW(sc.rec.w) + ' кг × ' : ''}${sc.rec.r}` : `${who}: нет результатов`;
-      return `<div data-vsinfo="${esc(E.GROUPS[g] + '. ' + src(a[g], 'Ты') + '. ' + src(b[g], f.name) + '.')}"><span>${E.GROUP_SHORT[g]}</span><i class="me" style="width:${x / m * 100}%"></i><i class="th" style="width:${y / m * 100}%"></i><b>${x || '—'} : ${y || '—'}</b></div>`; }).join('')}</div>
+    <div class="vs">${S.RGROUPS.map(g => { const x = a[g]?.s || 0, y = b[g]?.s || 0;
+      const src = (q, who) => q ? `${who}: ${E.exById[q.id]?.name} ${setTxt(q.rec)} — ${tierTxt(q.s)}` : `${who}: нет базовых упражнений`;
+      return `<div data-vsinfo="${esc(S.RGROUP_NAME[g] + '. ' + src(a[g], 'Ты') + '. ' + src(b[g], f.name) + '.')}"><span>${S.RGROUP_NAME[g]}</span><i class="me" style="width:${x / 6 * 100}%"></i><i class="th" style="width:${y / 6 * 100}%"></i><b>${x ? tierTxt(x, true) : '—'} : ${y ? tierTxt(y, true) : '—'}</b></div>`; }).join('')}</div>
     <p class="hint" id="vsInfo"></p>
     ${common.length ? `<p class="sub">Общие упражнения</p>${common.map(id => { const x = me.records[id], y = f.records[id]; const w = sc(x) >= sc(y);
       return `<div class="cmp"><span>${esc(E.exById[id]?.name || id)}</span><b class="${w ? 'up' : ''}">${x.w ? E.fmtW(x.w) + '×' + x.r : x.r}</b><b class="${!w ? 'up' : ''}">${y.w ? E.fmtW(y.w) + '×' + y.r : y.r}</b></div>`; }).join('')}` : '<p class="muted small">Пока нет общих упражнений.</p>'}
@@ -2004,16 +2224,23 @@ function openStatus() {
   $('#stSave', el).addEventListener('click', () => { p.status = $('#stTxt', el).value.trim(); save(); closeSheet(); renderMain(); toast('Профиль обновлён'); });
 }
 function openIdxHelp() {
-  openSheet(`<h2 class="sheet-title">Индекс силы — простыми словами</h2>
+  const p = U.profile; const kg = p.weight ? Math.round(p.weight / 5) * 5 : 80; const me = { sex: p.sex, weight: kg, age: 30 };
+  const t = S.thresholds(S.controlOf('Barbell_Bench_Press_-_Medium_Grip'), me).map(v => Math.round(v));
+  const ex = Math.round((t[2] + t[3]) / 2 / 2.5) * 2.5; const reps = 5; const w = Math.round(S.weightFor(ex, reps) / 2.5) * 2.5; const sc = S.liftScore('Barbell_Bench_Press_-_Medium_Grip', me, w, reps); const tr = S.tierOf(sc.s);
+  const sv = S.tierOf(S.liftScore('Barbell_Bench_Press_-_Medium_Grip', { sex: 'm', weight: 70 }, 100, 1).s), mx = S.tierOf(S.liftScore('Barbell_Bench_Press_-_Medium_Grip', { sex: 'm', weight: 90 }, 100, 1).s);
+  openSheet(`<h2 class="sheet-title">Как считается сила</h2>
     <div class="explain">
-      <p><b>Что это.</b> Насколько ты сильнее или слабее среднего человека <i>твоего</i> веса, пола и возраста, который ходит в зал от полугода до двух лет.</p>
-      <div class="scale"><span><b>80</b>слабее нормы на 20%</span><span class="mid"><b>100</b>норма</span><span><b>120</b>сильнее на 20%</span></div>
-      <p><b>Как считается, на примере.</b> Дима весит 80 кг. Для него норма в жиме лёжа — около 81 кг на один раз. Дима жмёт 70 кг на 8 раз — это примерно как 89 кг на один раз. 89 ÷ 81 = 1,10, значит индекс <b>110</b>.</p>
-      <p><b>Почему честно.</b> Норма своя у каждого: у лёгкой девушки она меньше, у тяжёлого парня больше. Поэтому сравниваются не килограммы, а то, насколько каждый превзошёл свою норму.</p>
-      <p><b>Что считается.</b> Только штанга, гантели, гири, EZ-гриф и упражнения с весом тела (подтягивания, брусья, отжимания, пресс). У тренажёров и блоков в каждом зале своя шкала, поэтому их сравнивай во вкладке «Кг».</p>
-      <p><b>Группа мышц</b> — лучший индекс в любом упражнении на эту мышцу. <b>«Всё тело»</b> — среднее по группам, где есть результаты (нужно минимум 3).</p>
-      <p><b>«—»</b> значит, что в этой группе ещё нет подходящих записей.</p>
-    </div>`);
+      <p><b>Один вопрос:</b> насколько ты силён для своего веса, пола и возраста?</p>
+      <p><b>1. Максимум на 1 раз.</b> Из твоего лучшего подхода считаю, сколько ты поднял бы на один раз (среднее двух известных формул — Эпли и Бжицки). Подходы больше чем на 12 повторов не берём: там формулы врут.</p>
+      <p><b>2. Сравнение с нормой.</b> Нормы — из открытой базы Strength Level, это результаты миллионов тренирующихся. Таблица своя для каждого веса тела, отдельно для парней и девушек. После 40 лет нормы немного ниже.</p>
+      <div class="scale five">${S.TIERS.map((n, i) => `<span class="t${i}"><b>${n}</b>${['сильнее 5%', 'сильнее 20%', 'сильнее половины', 'сильнее 80%', 'сильнее 95%'][i]}</span>`).join('')}</div>
+      <p><b>Пример для ${p.sex === 'f' ? 'девушки' : 'парня'} ${kg} кг, жим лёжа:</b> ${S.TIERS.map((n, i) => `${n.toLowerCase()} — от ${t[i]} кг`).join(', ')}. Жмёшь ${E.fmtW(w)} кг на ${reps} раз ≈ ${Math.round(sc.v)} кг на один раз → <b>${tr.name}</b>, ${tr.pct}% пути до уровня «${tr.next}».</p>
+      <p><b>Почему честно.</b> Тяжёлый человек поднимает больше килограммов, но меньше на кило своего веса. Два парня жмут по 100 кг: при весе 70 кг это «${sv.name}», при весе 90 кг — «${mx.name}». Поэтому сравниваем уровни, а не килограммы. Твой вес друзья не видят — только уровень.</p>
+      <p><b>Что считается.</b> Около 60 базовых упражнений, у которых есть нормы: жимы, приседы, тяги, подтягивания, отжимания, брусья, бицепс, французский жим и т.п. Тренажёры и блоки в оценку не идут — у них в каждом зале своя шкала. Их прогресс виден во вкладке «Прогресс».</p>
+      <p><b>Группа мышц</b> — по лучшему упражнению на неё. <b>«Всё тело»</b> — среднее по группам, где есть результаты (нужно хотя бы 3 из 6).</p>
+      <p><b>Веса в тренировках</b> подбираются по тем же нормам: для первого раза — с запасом, дальше по твоим реальным подходам.</p>
+      <p><b>Важно:</b> обновляй вес тела раз в месяц на экране «Прогресс» — от него зависят нормы.</p>
+    </div>`, 'tall');
 }
 /* вклад в вызовы пересчитываем после каждой тренировки, список вызовов — при входе */
 function updChalVals() { if (!U.chalDefs?.length) return; const v = {}; for (const c of U.chalDefs) v[c.id] = chalValue(c); U.chalVals = v; }

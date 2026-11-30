@@ -43,6 +43,7 @@ async function firebaseRemote(cfg, getTeam) {
     async listCol(col) { const q = await fs.getDocs(fs.collection(db, 'teams', getTeam(), col)); return q.docs.map(d => ({ id: d.id, ...d.data() })); },
     // создать документ, только если такого ещё нет (сводка недели, итог челленджа — один раз на всех)
     async addOnce(col, id, doc) { const r = fs.doc(db, 'teams', getTeam(), col, id); const s = await fs.getDoc(r); if (s.exists()) return false; await fs.setDoc(r, doc); return true; },
+    async del(col, id) { await fs.deleteDoc(fs.doc(db, 'teams', getTeam(), col, id)); },
     // удалить старое (чат старше N дней)
     async delOld(col, before) { const q = await fs.getDocs(fs.query(fs.collection(db, 'teams', getTeam(), col), fs.where('at', '<', before), fs.limit(100))); await Promise.all(q.docs.map(d => fs.deleteDoc(d.ref))); return q.size; },
     sub(col, n, cb, onErr) {
@@ -68,6 +69,7 @@ function demoRemote() {
     async comment(id, c) { const d = db(); const f = d.feed[id]; (f.comments = f.comments || []).push(c); save(d); },
     async listCol(col) { return Object.entries(db()[col] || {}).map(([id, v]) => ({ id, ...v })); },
     async addOnce(col, id, doc) { const d = db(); d[col] = d[col] || {}; if (d[col][id]) return false; d[col][id] = doc; save(d); return true; },
+    async del(col, id) { const d = db(); if (d[col]) delete d[col][id]; save(d); },
     async delOld(col, before) { const d = db(); let n = 0; for (const [k, v] of Object.entries(d[col] || {})) if (v.at < before) { delete d[col][k]; n++; } save(d); return n; },
     sub(col, n, cb) {
       let last = '';
