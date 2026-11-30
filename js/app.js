@@ -84,6 +84,7 @@ function save() { store.save(); }
 
 /* ---------- мотивация ---------- */
 const SPLASH_PHOTOS = 15; // фото лежат в img/splash/1.jpg … 15.jpg
+let splashClose = null;
 function splash() {
   const phrase = PHRASES[Math.floor(Math.random() * PHRASES.length)];
   const el = document.createElement('div'); el.className = 'splash';
@@ -92,7 +93,8 @@ function splash() {
   document.body.append(el);
   const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 350); };
   el.addEventListener('click', close);
-  setTimeout(close, 3200);
+  el._auto = setTimeout(close, 9000); // страховка, если что-то зависнет
+  splashClose = () => { clearTimeout(el._auto); close(); };
 }
 
 /* ---------- вход ---------- */
@@ -240,6 +242,21 @@ function rebuildWeek() {
   const old = U.weeks[E.weekKey()];
   delete U.weeks[E.weekKey()];
   return rebaseWeek(old);
+}
+/* Пересобрать только неотмеченные (оставшиеся) дни недели:
+   дни, где уже что-то отмечено, сохраняются вместе со своими отметками. */
+function rebuildRemaining() {
+  const wk = E.weekKey(); const old = U.weeks[wk]; if (!old) return ensureWeek();
+  const keep = new Set();
+  for (const d of Object.keys(old.ex || {})) if (Object.keys(old.res?.[d] || {}).length) keep.add(+d);
+  const nw = E.buildWeek(U.profile, wk, store.me, { plans: U.plans, goals: U.goals, reroll: 'r' + Date.now().toString(36) });
+  for (const d of Object.keys(nw.ex || {})) {
+    if (keep.has(+d)) continue;
+    old.ex[+d] = nw.ex[d]; old.plan[+d] = nw.plan[d]; old.titles[+d] = nw.titles[d];
+    delete old.res[d]; delete old.repl?.[d]; delete old.ss?.[d]; delete old.posted?.[d]; delete old.warm?.[d];
+  }
+  save();
+  return old;
 }
 function breakFactor() {
   const t = E.today(); const ds = U.logs.filter(l => l.st !== 'skip').map(l => l.d);
@@ -727,7 +744,7 @@ function openInfo(id, slot = null) {
     <div class="info-frames ${e.custom && (e.photos || []).length < 2 ? 'one' : ''}">${img(id, 0)}${img(id, 1)}${e.custom ? img(id, 2) : ''}</div>
     ${e.custom ? `<p class="muted small">Своё упражнение${e.by && e.by !== store.me ? ' друга' : ''}.</p>` : '<p class="muted small">Слева — старт, справа — конечная точка движения.</p>'}
     ${e.g ? `<div class="kv"><span>Мышцы</span><b>${[E.GROUPS[e.g], ...e.sec.map(g => E.GROUPS[g])].filter(Boolean).join(', ')}</b></div>
-    ${E.zoneOf(e) ? `<div class="kv"><span>Зона</span><b>${esc(E.zoneOf(e).t)}</b></div>` : ''}
+    ${musclesHtml(e)}
     <div class="kv"><span>Инвентарь</span><b>${E.EQUIP[e.eq]}</b></div>` : ''}
     ${st?.e1rm ? `<div class="kv"><span>Твой расчётный максимум</span><b>${E.fmtW(st.e1rm)} кг на 1 раз</b></div>` : ''}
     ${e.g ? techHtml(e) : ''}
@@ -777,6 +794,13 @@ function bindInfoTools(e, slot) {
     U.notes[e.id] = { text: t, ...(pl > 0 ? { plat: pl } : {}) }; if (!t && !(pl > 0)) delete U.notes[e.id]; save(); closeSheet(); renderMain(); toast('Заметка сохранена'); });
 }
 function homeEx(id) { for (const h of HOME) for (const [i, n] of h.items) if (i === id) return { id, name: n }; return null; }
+/* какие именно части мышц работает упражнение (для карточки) */
+function musclesHtml(e) {
+  const zs = E.zonesOf(e); if (!zs.length) return '';
+  const names = [...new Set(zs.map(k => BD.ZONE_NAME[k]).filter(Boolean))];
+  if (!names.length) return '';
+  return `<div class="kv"><span>Какие мышцы качает</span><b>${names.join(', ')}</b></div>`;
+}
 const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 10 || h >= 20) ? b : c; };
 
 /* ---------- перенос дня ---------- */
@@ -1020,8 +1044,9 @@ function renderProfile() {
       <button class="btn soft" data-act="planMode">Настроить</button>
       ${U.plans.length ? `<p class="sub">Мои планы</p>${U.plans.map(x => `<div class="kv"><span>${esc(x.name)} <small class="muted">(${x.kind === 'week' ? 'неделя' : 'день'})</small></span><button class="icon-x" data-act="delPlan" data-id="${x.id}" aria-label="Удалить">${ic('x')}</button></div>`).join('')}` : '<p class="hint">Свой план сохраняется на экране недели: кнопка «Сохранить как план».</p>'}
     </section>
-    <section class="panel"><button class="btn ghost" data-act="rebuild">Пересобрать эту неделю</button>
-      <p class="hint">Подберёт новые упражнения на текущую неделю. Отметки этой недели сбросятся, журнал останется.</p></section>
+    <section class="panel"><button class="btn ghost" data-act="rebuild">Пересобрать всю неделю</button>
+      <button class="btn ghost" data-act="rebuildRest">Пересобрать только оставшиеся дни</button>
+      <p class="hint">«Всю неделю» — новые упражнения на все дни, отметки переедут на совпавшие. «Оставшиеся дни» — дни, где ты уже что-то отмечал, остаются как есть, остальные пересобираются. Журнал не трогается.</p></section>
     <section class="panel"><p class="muted small">Как добавить на экран iPhone: открой сайт в Safari → кнопка «Поделиться» → «На экран „Домой“».</p>
       <button class="btn ghost danger" data-act="logout">Выйти</button></section>
     <p class="credits">Фото упражнений: открытая база free-exercise-db.</p>`;
@@ -1190,6 +1215,7 @@ app.addEventListener('click', ev => {
     case 'hdone': { const id = t.closest('.hcard').dataset.h; const d = E.today(); U.home[d] = U.home[d] || {}; U.home[d][id] = !U.home[d][id]; save(); renderMain(); $(`.hcard[data-h="${id}"]`)?.classList.add('open'); break; }
     case 'editProfile': startOnboarding(0); break;
     case 'rebuild': if (confirmInline(t, 'Точно пересобрать? Нажми ещё раз')) { rebuildWeek(); save(); ui.tab = 'week'; renderMain(); toast('Неделя пересобрана, отметки сохранены'); } break;
+    case 'rebuildRest': if (confirmInline(t, 'Пересобрать оставшиеся дни? Нажми ещё раз')) { rebuildRemaining(); save(); ui.tab = 'week'; renderMain(); toast('Оставшиеся дни пересобраны'); } break;
     case 'logout': if (confirmInline(t, 'Нажми ещё раз, чтобы выйти')) { stopSubs(); if (chatWatch) { chatWatch(); chatWatch = null; } ui.unread = 0; ui.friends = null; ui.feed = null; ui.chat = null; ui.csub = null; store.logout().then(() => { U = null; renderLogin(); }); } break;
   }
 });
@@ -2421,6 +2447,8 @@ function cleanChat() { if (!store.remote || ui.chatCleaned) return; ui.chatClean
   U = store.user; if (U) { normalizeUser(); firstAch(); watchChat(); refreshChal(); }
   store.onSync = ok => { if (!ok) toast('Нет связи с базой. Сохранил на телефоне, отправлю позже.'); };
   if (!U) renderLogin(); else renderMain();
+  // приложение готово — убираем заставку, чтобы не было чёрного экрана после неё
+  if (splashClose) { splashClose(); splashClose = null; }
   // вернулся в приложение — если с «Ещё нет» прошло 10 минут, спросим снова
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') setTimeout(maybeAskLeave, 500);

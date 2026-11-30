@@ -126,7 +126,9 @@ export const store = {
     const demo = new URLSearchParams(location.search).has('demo');
     if (demo) this.remote = demoRemote();
     else if (cfg && cfg.apiKey && cfg.projectId) {
-      try { this.remote = await firebaseRemote(cfg, () => this.team); } catch (e) { this.remoteError = e; console.warn('Firebase недоступен', e); }
+      // если SDK Google не грузится (плохой интернет) — не висим на нём вечно
+      const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('fb-timeout')), ms))]);
+      try { this.remote = await withTimeout(firebaseRemote(cfg, () => this.team), 6000); } catch (e) { this.remoteError = e; console.warn('Firebase недоступен', e); }
     }
     const ls = readLS();
     this.team = ls.team || '';

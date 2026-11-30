@@ -524,12 +524,11 @@ label.btn { cursor: pointer; }
 .bodies figcaption { font-size: 12px; color: var(--mute); }
 .body { width: 100%; max-height: 240px; }
 .body-base polygon { fill: var(--s3); }
-.body .head { fill: var(--s3); }
-.mz { cursor: pointer; transition: opacity .2s; }
-.mz-load { fill: var(--lime); }
-.mz-rest { fill: var(--lime); opacity: .38; }
-.mz-old { fill: #ff7a5c; opacity: .55; }
-.mz-never { fill: var(--s3); }
+.mz { cursor: pointer; transition: opacity .2s; stroke-linejoin: round; stroke-width: 1.3; }
+.mz-load { fill: var(--lime); stroke: var(--lime); }
+.mz-rest { fill: var(--lime); opacity: .32; stroke: var(--lime); }
+.mz-old { fill: #ff7a5c; opacity: .6; stroke: #ff7a5c; }
+.mz-never { fill: #383a34; stroke: #383a34; }
 .mz-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--mute); }
 .mz-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .mz-legend i { width: 12px; height: 12px; border-radius: 4px; display: inline-block; background: currentColor; }

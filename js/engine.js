@@ -85,8 +85,8 @@ const ZONES = {
   quads: [[/Extension/i, 'iso', 'прямая мышца (изоляция)'], [/Hack|Leg_Press|Smith/i, 'press', 'жим ногами / гакк'], [/Squat|Lunge|Split/i, 'squat', 'присед']],
   hams: [[/Curl/i, 'curl', 'сгибание (изоляция)'], [/Deadlift|Good_Morning|Stiff|RDL|Romanian/i, 'hinge', 'тазобедренный шарнир'], [/Thrust|Bridge|Kickback/i, 'glute', 'ягодицы']],
   abs: [[/Leg_Raise|Hanging|Reverse_Crunch|Knee_Raise|Lying_Leg/i, 'low', 'низ пресса'], [/Oblique|Russian|Side_Bend|Twist|Woodchopper/i, 'obl', 'косые'], [/Crunch|Sit-Up|Cable_Crunch|Ab_Roller/i, 'up', 'верх пресса']],
-  calves: [[/Seated/i, 'soleus', 'камбаловидная (сидя)'], []],
-  forearms: [[/Wrist|Reverse|Grip|Farmer/i, 'grip', 'хват и предплечье'], []],
+  calves: [[/Seated/i, 'soleus', 'камбаловидная (сидя)']],
+  forearms: [[/Wrist|Reverse|Grip|Farmer/i, 'grip', 'хват и предплечье']],
 };
 export function zoneOf(e) {
   if (!e || !e.g) return null;
@@ -111,11 +111,19 @@ const BODY_ZONE = {
   traps: { all: ['traps'] },
   lowerback: { all: ['lowerback'] },
 };
+const GROUP_DEFAULT = {
+  chest: ['chest_up', 'chest_low'], shoulders: ['delt_front'], back: ['lats'], biceps: ['biceps'],
+  triceps: ['triceps_long', 'triceps_lat'], abs: ['abs_up', 'abs_low'], quads: ['quad_lat', 'quad_rf', 'quad_med'],
+  hams: ['hams_bf', 'hams_st'], glute: ['glute'], calves: ['calves', 'calves_deep'], forearms: ['forearm'],
+  traps: ['traps'], lowerback: ['lowerback'],
+};
 export function zonesOf(e) {
   if (!e?.g) return [];
-  const m = BODY_ZONE[e.g]; if (!m) return [];
-  const k = zoneOf(e)?.k || 'all';
-  return m[k] || m.all || [];
+  const out = new Set();
+  const primary = BODY_ZONE[e.g];
+  if (primary) { const k = zoneOf(e)?.k || 'all'; for (const z of (primary[k] || primary.all || [])) out.add(z); }
+  for (const g of (e.sec || [])) for (const z of (GROUP_DEFAULT[g] || [])) out.add(z);
+  return [...out];
 }
 
 /* ---------- блоки дней ---------- */
@@ -211,6 +219,7 @@ export function buildWeek(profile, wk, uid, opts = {}) {
   const week = { key: wk, n, plan: {}, ex: {}, repl: {}, res: {}, titles: {} };
   const mode = profile.planMode || 'auto';
   const plans = opts.plans || [];
+  const salt = opts.reroll ? '|' + opts.reroll : ''; // пересборка «только оставшихся дней» — новый набор, но якоря (базовые) остаются
   // 1) мой план / чередование планов
   if (mode === 'fixed' || mode === 'alt') {
     const ids = profile.planIds || [];
@@ -231,7 +240,7 @@ export function buildWeek(profile, wk, uid, opts = {}) {
       const gs = profile.dayGroups[d] || [];
       if (!gs.length) continue;
       week.plan[d] = 'custom'; week.titles[d] = groupsTitle(gs);
-      week.ex[d] = pickSlots(profile, slotsFromGroups(gs, n), `${uid}|${wk}|${d}`, cyc);
+      week.ex[d] = pickSlots(profile, slotsFromGroups(gs, n), `${uid}|${wk}|${d}${salt}`, cyc);
     }
     week.title = 'Мои группы мышц'; week.mode = mode;
     applyGoalPins(week, opts.goals);
@@ -262,7 +271,7 @@ export function buildWeek(profile, wk, uid, opts = {}) {
     if (sc < bestScore) { bestScore = sc; best = p; }
   }
   days.forEach((d, i) => { week.plan[d] = best[i]; });
-  for (const d of days) week.ex[d] = pickDay(profile, best[days.indexOf(d)], n, `${uid}|${wk}|${d}`, cyc);
+  for (const d of days) week.ex[d] = pickDay(profile, best[days.indexOf(d)], n, `${uid}|${wk}|${d}${salt}`, cyc);
   if (!comboTitle) comboTitle = days.map(d => BLOCKS[week.plan[d]].title).join(' · ');
   week.title = comboTitle; week.mode = 'auto';
   applyGoalPins(week, opts.goals);
