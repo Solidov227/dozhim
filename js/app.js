@@ -408,7 +408,7 @@ function exCard(id, i, r, pinned, ss = '') {
       ${!r && !rx.first && !bw && rx.brk < 1 ? `<p class="first">После перерыва вес снижен примерно на 10%, чтобы мышцы и связки втянулись.</p>` : ''}
       ${!r && !bw && rx.ctx.heal < 1 ? `<p class="first">После травмы вес снижен на 15% — входим аккуратно.</p>` : ''}
       ${status}
-      ${r ? `<div class="ex-actions"><button class="btn ghost sm" data-act="edit">Изменить</button><button class="btn ghost sm" data-act="undo">${ic('undo')} Сбросить</button></div>`
+      ${r ? `<div class="ex-actions"><button class="btn ghost sm" data-act="edit">Изменить</button><button class="btn ghost sm" data-act="undo">${ic('undo')} Сбросить</button>${U.logs.some(l => l.ex === id) ? `<button class="btn ghost sm" data-exhist="${esc(id)}">${ic('chart')} График</button>` : ''}</div>`
         : `<div class="ex-actions">
         <button class="btn primary sm" data-act="done">${ic('check')} Сделал</button>
         <button class="btn soft sm" data-act="part">${ic('half')} Не всё</button>
@@ -538,7 +538,8 @@ function commitResult(slot, r) {
   w.res[d][slot] = { ...r, prev: before };
   U.logs = U.logs.filter(l => !(l.wk === w.key && l.day === d && l.slot === slot));
   // дата — того дня недели, который отмечаешь (если он уже прошёл), иначе сегодня
-  const dd = E.ymd(E.dateOfDay(w.key, d)); const ld = dd < E.today() ? dd : E.today();
+  // дата — того дня, который отмечаешь (даже если он ещё впереди): иначе пятничная запись падала на сегодня
+  const dd = E.ymd(E.dateOfDay(w.key, d)); const ld = dd;
   U.logs.push({ d: ld, wk: w.key, day: d, slot, ex: id, s: [...(r.test || []).map(x => [x.w, x.r]), ...r.s], st: r.st, ...(r.test ? { nt: r.test.length } : {}), f: r.f || null, t: Date.now(), ...(r.rir != null ? { rir: r.rir } : {}) });
   U.logs.sort((a, b) => a.d.localeCompare(b.d) || (a.t || 0) - (b.t || 0));
   if (ld === E.today() && r.st !== 'skip') U.liveAt = Date.now();
@@ -581,6 +582,7 @@ function leaveKey() { const w = ensureWeek(); return w.key + '|' + ui.day; }
 function maybeAskLeave() {
   if (!U?.profile || ui.tab !== 'week') return;
   const w = ensureWeek(); const d = ui.day;
+  if (d !== E.dayIdx()) return; // спрашиваем только про сегодняшний день, а не про отмеченный заранее
   if (!dayDone(w, d)) return;
   const key = leaveKey(); U.gym = U.gym || {}; const st = U.gym[key] || {};
   if (st.left) return;
@@ -591,6 +593,7 @@ function maybeAskLeave() {
 function openLeaveAsk() {
   if ($('.leave-ask') || !U?.profile) return;
   const w = ensureWeek(); const d = ui.day;
+  if (d !== E.dayIdx()) return;
   if (!dayDone(w, d)) return;
   const key = leaveKey(); if (U.gym?.[key]?.left) return;
   // отметили «спросили» сразу: если закроют крестиком, вернёмся к вопросу через 10 минут
@@ -749,7 +752,7 @@ function openInfo(id, slot = null) {
     ${st?.e1rm ? `<div class="kv"><span>Твой расчётный максимум</span><b>${E.fmtW(st.e1rm)} кг на 1 раз</b></div>` : ''}
     ${e.g ? techHtml(e) : ''}
     ${e.g ? infoTools(e, slot) : ''}
-    ${logs.length ? `<button class="btn ghost" data-hist="${id}">История: ${logs.length} ${plural(logs.length, 'запись', 'записи', 'записей')}</button>` : ''}
+    ${logs.length ? `<button class="btn ghost" data-hist="${id}">${ic('chart')} График и история: ${logs.length} ${plural(logs.length, 'запись', 'записи', 'записей')}</button>` : ''}
     ${e.custom && U.custom?.[id] ? `<button class="btn ghost" data-editc="${id}">Изменить упражнение</button>` : ''}
     ${slot != null ? `<button class="btn ghost danger" data-rmslot="${slot}">Убрать из этой тренировки</button>` : ''}`);
   $('#sheet [data-hist]')?.addEventListener('click', () => { closeSheet(); ui.tab = 'progress'; ui.sub = { ex: id }; renderMain(); });
@@ -888,6 +891,7 @@ const bestW = l => Math.max(0, ...(l.s || []).map(s => s[0]));
 const bestR = l => Math.max(0, ...(l.s || []).map(s => s[1]));
 function relDay(d) {
   const n = Math.round((new Date(E.today()) - new Date(d)) / 86400000);
+  if (n < 0) return `через ${-n} ${plural(-n, 'день', 'дня', 'дней')}`;
   return n <= 0 ? 'сегодня' : n === 1 ? 'вчера' : `${n} ${plural(n, 'день', 'дня', 'дней')} назад`;
 }
 function fmtDate(d) { const dt = new Date(d + 'T12:00'); return dt.toLocaleDateString('ru', { day: 'numeric', month: 'short' }).replace('.', ''); }
@@ -1140,6 +1144,7 @@ app.addEventListener('click', ev => {
   if (t.dataset.day !== undefined && t.classList.contains('dcell')) { ui.day = +t.dataset.day; renderMain(); return; }
   if (t.dataset.go) { ui.tab = t.dataset.go; renderMain(); return; }
   if (t.dataset.back !== undefined) { ui.sub = null; renderMain(); return; }
+  if (t.dataset.exhist) { ui.tab = 'progress'; ui.sub = { ex: t.dataset.exhist }; renderMain(); scrollTo(0, 0); return; }
   if (t.dataset.ex) { ui.sub = { ex: t.dataset.ex }; renderMain(); scrollTo(0, 0); return; }
   if (t.dataset.friend) { ui.sub = { friend: t.dataset.friend }; stopSubs(); renderFriend(t.dataset.friend); scrollTo(0, 0); return; }
   if (t.dataset.theme) { U.theme = t.dataset.theme; applyTheme(); save(); renderMain(); return; }
@@ -2121,7 +2126,7 @@ function openMeas() {
 /* ---- карта мышц ---- */
 function muscleStatus() {
   const last = {}, sets = {}; const wk = E.weekKey();
-  for (const l of U.logs) { if (l.st === 'skip') continue; const e = E.exById[l.ex]; if (!e) continue;
+  for (const l of U.logs) { if (l.st === 'skip') continue; if (l.d > E.today()) continue; const e = E.exById[l.ex]; if (!e) continue;
     for (const z of E.zonesOf(e)) {
       if (!last[z] || l.d > last[z]) last[z] = l.d;
       if (l.wk === wk) sets[z] = (sets[z] || 0) + (l.s || []).length;
