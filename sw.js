@@ -1,5 +1,5 @@
 // Кэш для быстрого открытия и работы без сети. Меняй VERSION, когда обновляешь файлы сайта.
-const VERSION = 'dozhim-v20';
+const VERSION = 'dozhim-v21';
 const CORE = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/engine.js', 'js/strength.js', 'js/body.js', 'js/store.js', 'js/data.js', 'js/phrases.js', 'js/home.js', 'js/tips.js', 'sounds/timer.mp3', 'firebase-config.js', 'manifest.webmanifest', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

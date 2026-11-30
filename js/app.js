@@ -397,16 +397,16 @@ function exCard(id, i, r, pinned, ss = '') {
     <button class="ex-media" data-act="info" aria-label="Как делать">${mediaFrames(e)}<span class="ex-group">${E.GROUPS[e.g]}</span>${e.custom ? '<span class="ex-tag own">Своё</span>' : ''}${pinned ? '<span class="ex-tag goal">Цель</span>' : ''}${fav ? '<span class="ex-fav">⭐</span>' : ''}</button>
     <div class="ex-body">
       <h3 class="ex-name">${esc(e.name)}</h3>
-      <p class="ex-meta">${E.EQUIP[e.eq]}${zone ? ` · <span class="ex-zone">${esc(zone.t)}</span>` : ''}${e.mech === 'c' && e.g !== 'abs' ? ', базовое' : ''}${TIPS[id] ? ' · <button class="link" data-act="info">как делать</button>' : ''}</p>
+      <p class="ex-meta"><span>${E.EQUIP[e.eq]}</span>${zone ? `<span class="ex-zone">${esc(zone.t)}</span>` : ''}${e.mech === 'c' && e.g !== 'abs' ? '<span>базовое</span>' : ''}<button class="link ex-how" data-act="info">как делать</button></p>
       ${note ? `<p class="ex-note">${ic('note')} ${esc(note)}</p>` : ''}
-      <div class="rx"><div class="rx-s"><b>${rx.scheme === 'drop' ? rx.sets + 2 : rx.sets}<i>×</i>${E.repsText(rx)}</b><small>${rx.time ? 'подходы × время' : rx.dp ? `подходы × повторы (диапазон ${rx.lo}–${rx.hi})` : 'подходы × повторы'}</small></div>${weightHtml}</div>
+      <div class="rx"><div class="rx-s"><b>${rx.scheme === 'drop' ? rx.sets + 2 : rx.sets}<i>×</i>${E.repsText(rx)}</b><small>${rx.time ? 'подходы × время' : 'подходы × повторы'}</small></div>${weightHtml}</div>
       ${schemeHtml}
-      ${!r && (e.eq === 'bb' || E.isPlatform(e)) && rx.w > 10 ? `<button class="link plates-btn" data-act="plates">Какие блины вешать?</button>` : ''}
-      ${!r && rx.first && !bw ? `<div class="first-box"><p class="first">${rx.transfer ? 'Первый раз: вес посчитан по твоим похожим упражнениям.' : 'Первый раз: вес примерный.'} Найди свой точно — пройди тест или впиши вес, который знаешь.</p>
+      ${!r && (e.eq === 'bb' || E.isPlatform(e)) && rx.w > 10 ? `<button class="link plates-btn" data-act="plates">Какие блины?</button>` : ''}
+      ${!r && rx.first && !bw ? `<div class="first-box"><p class="first">${rx.transfer ? 'Вес посчитан по похожим упражнениям.' : 'Вес примерный.'} Уточни тестом или впиши свой.</p>
         <div class="first-tools"><button class="btn soft sm" data-act="test">${ic('ladder')} Тест</button><button class="btn ghost sm" data-act="known">Знаю свой вес</button></div></div>` : ''}
-      ${!r && !bw && rx.fat < 1 ? `<p class="first fat">${ic('flame')} ${rx.ctx.fatBefore ? `${E.GROUP_SHORT[e.g]} уже ${rx.ctx.fatBefore === 1 ? 'работали' : 'работали дважды'} в этой тренировке` : `${E.GROUP_SHORT[e.g]} — вчера`}${rx.ctx.fatBefore && rx.ctx.fatYest ? ' и вчера' : ''}: вес на ${Math.round((1 - rx.fat) * 100)}% меньше, это учтено.</p>` : ''}
-      ${!r && !rx.first && !bw && rx.brk < 1 ? `<p class="first">После перерыва вес снижен примерно на 10%, чтобы мышцы и связки втянулись.</p>` : ''}
-      ${!r && !bw && rx.ctx.heal < 1 ? `<p class="first">После травмы вес снижен на 15% — входим аккуратно.</p>` : ''}
+      ${!r && !bw && rx.fat < 1 ? `<p class="first fat">${ic('flame')} ${rx.ctx.fatBefore ? `${E.GROUP_SHORT[e.g]} уже работала` : `${E.GROUP_SHORT[e.g]} вчера`}: вес −${Math.round((1 - rx.fat) * 100)}%, учтено.</p>` : ''}
+      ${!r && !rx.first && !bw && rx.brk < 1 ? `<p class="first">После перерыва вес −10%.</p>` : ''}
+      ${!r && !bw && rx.ctx.heal < 1 ? `<p class="first">После травмы вес −15%.</p>` : ''}
       ${status}
       ${r ? `<div class="ex-actions"><button class="btn ghost sm" data-act="edit">Изменить</button><button class="btn ghost sm" data-act="undo">${ic('undo')} Сбросить</button>${U.logs.some(l => l.ex === id) ? `<button class="btn ghost sm" data-exhist="${esc(id)}">${ic('chart')} График</button>` : ''}</div>`
         : `<div class="ex-actions">
@@ -746,8 +746,7 @@ function openInfo(id, slot = null) {
   openSheet(`<h2 class="sheet-title">${esc(e.name)}</h2>
     <div class="info-frames ${e.custom && (e.photos || []).length < 2 ? 'one' : ''}">${img(id, 0)}${img(id, 1)}${e.custom ? img(id, 2) : ''}</div>
     ${e.custom ? `<p class="muted small">Своё упражнение${e.by && e.by !== store.me ? ' друга' : ''}.</p>` : '<p class="muted small">Слева — старт, справа — конечная точка движения.</p>'}
-    ${e.g ? `<div class="kv"><span>Мышцы</span><b>${[E.GROUPS[e.g], ...e.sec.map(g => E.GROUPS[g])].filter(Boolean).join(', ')}</b></div>
-    ${musclesHtml(e)}
+    ${e.g ? `<div class="kv"><span>Мышцы</span><b>${esc([E.GROUPS[e.g] + (E.zoneOf(e) ? ` (${E.zoneOf(e).t})` : ''), ...e.sec.map(g => E.GROUPS[g]).filter(g => g && g !== E.GROUPS[e.g])].filter(Boolean).join(', '))}</b></div>
     <div class="kv"><span>Инвентарь</span><b>${E.EQUIP[e.eq]}</b></div>` : ''}
     ${st?.e1rm ? `<div class="kv"><span>Твой расчётный максимум</span><b>${E.fmtW(st.e1rm)} кг на 1 раз</b></div>` : ''}
     ${e.g ? techHtml(e) : ''}
@@ -797,13 +796,6 @@ function bindInfoTools(e, slot) {
     U.notes[e.id] = { text: t, ...(pl > 0 ? { plat: pl } : {}) }; if (!t && !(pl > 0)) delete U.notes[e.id]; save(); closeSheet(); renderMain(); toast('Заметка сохранена'); });
 }
 function homeEx(id) { for (const h of HOME) for (const [i, n] of h.items) if (i === id) return { id, name: n }; return null; }
-/* какие именно части мышц работает упражнение (для карточки) */
-function musclesHtml(e) {
-  const zs = E.zonesOf(e); if (!zs.length) return '';
-  const names = [...new Set(zs.map(k => BD.ZONE_NAME[k]).filter(Boolean))];
-  if (!names.length) return '';
-  return `<div class="kv"><span>Какие мышцы качает</span><b>${names.join(', ')}</b></div>`;
-}
 const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 10 || h >= 20) ? b : c; };
 
 /* ---------- перенос дня ---------- */
